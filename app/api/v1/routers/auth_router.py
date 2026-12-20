@@ -61,8 +61,12 @@ async def login(payload: UserLogin, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/auth/create-employee", response_model=UserOut, status_code=status.HTTP_201_CREATED)
-async def create_employee(payload: EmployeeCreate, db: AsyncSession = Depends(get_db)):
-    """Create an employee login account."""
+async def create_employee(
+    payload: EmployeeCreate,
+    current_user: User = Depends(require_permission("change_role")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create an employee login account. Protected: requires 'change_role' permission."""
     return await AuthService.create_employee(db, payload)
 
 

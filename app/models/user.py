@@ -61,6 +61,10 @@ class User(Base):
 
     @property
     def role(self) -> str:
+        """Mirror of the RBAC role in public.user_role, kept in sync by a DB trigger
+        on that table (see scripts/setup_role_sync_trigger.py). Never written directly
+        by application code — it is a read-only cache for call sites that need a plain
+        string instead of a full _resolve_rbac_role() lookup."""
         return (self.raw_app_meta_data or {}).get("role") or "Candidate"
 
     @property

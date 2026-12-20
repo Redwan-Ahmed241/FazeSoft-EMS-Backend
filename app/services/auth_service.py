@@ -113,9 +113,26 @@ class AuthService:
                 "full_name": payload.full_name,
                 "job_title": payload.job_title,
             },
-            raw_app_meta_data={"role": "Intern"},
         )
         db.add(user)
+        await db.flush()  # runs the INSERT so on_auth_user_created can assign Candidate
+
+        # on_auth_user_created assigns Candidate to every new auth.users row.
+        # Overwrite it with Intern, the role this endpoint actually grants.
+        # raw_app_meta_data.role is kept in sync by the on_user_role_changed
+        # DB trigger (scripts/setup_role_sync_trigger.py) — nothing here writes it.
+        intern_role_result = await db.execute(
+            select(Role).where((Role.name == "Intern") | (Role.role_desc == "Intern"))
+        )
+        intern_role = intern_role_result.scalars().first()
+        if intern_role is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Intern role is not configured.",
+            )
+        await db.execute(delete(UserRole).where(UserRole.user_id == user.id))
+        db.add(UserRole(user_id=user.id, role_id=intern_role.id))
+
         await db.commit()
         await db.refresh(user)
 
