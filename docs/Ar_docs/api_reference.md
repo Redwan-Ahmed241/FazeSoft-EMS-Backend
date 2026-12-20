@@ -570,38 +570,86 @@
 
 ### `GET /notes`
 - **Auth:** Authenticated
-- **Work:** Lists the logged-in user's notes ordered by most recently updated (omits `content` for lightweight tab-bar listing).
+- **Work:** Lists the logged-in user's top-level sections (`parent_id` is `null`) ordered by `order_index` and `created_at`, with their nested `subsections` attached (omits `content` for lightweight tab-bar listing).
 - **Request Body:** None
 - **Response (`200 OK` — `List[NoteListOut]`)**
 
 ### `POST /notes`
 - **Auth:** Authenticated
-- **Work:** Creates a new note owned by the logged-in user.
+- **Work:** Creates a new top-level section or subsection owned by the logged-in user.
 - **Request Body (`NoteCreate`):**
   ```json
   {
     "title": "string (1–255 chars, required)",
-    "content": "string (max 200,000 chars, default \"\")"
+    "content": "string (max 200,000 chars, default \"\")",
+    "parent_id": "uuid | null (optional)",
+    "order_index": 0
   }
   ```
 - **Response (`201 Created` — `NoteOut`)**
 
+### `POST /notes/reorder`
+- **Auth:** Authenticated
+- **Work:** Reorders top-level sections by updating `order_index` according to the provided UUID list.
+- **Request Body (`SectionReorder`):**
+  ```json
+  {
+    "order": ["uuid"]
+  }
+  ```
+- **Response (`200 OK` — `List[NoteListOut]`)**
+
+### `POST /notes/{note_id}/divide`
+- **Auth:** Authenticated
+- **Path Params:** `note_id` (`UUID`)
+- **Work:** Divides a section into two subsections (`Subsection 1` and `Subsection 2`), migrating existing section `content` to `Subsection 1` and clearing the parent's `content` (returns the section as-is if it already has subsections).
+- **Request Body:** None
+- **Response (`200 OK` — `NoteOut`)**
+
+### `POST /notes/{note_id}/subsections`
+- **Auth:** Authenticated
+- **Path Params:** `note_id` (`UUID`)
+- **Work:** Creates a new subsection under the specified parent section.
+- **Request Body (`NoteCreate`):**
+  ```json
+  {
+    "title": "string (1–255 chars, required)",
+    "content": "string (max 200,000 chars, default \"\")",
+    "parent_id": "uuid | null (optional)",
+    "order_index": 0
+  }
+  ```
+- **Response (`201 Created` — `NoteOut`)**
+
+### `POST /notes/{note_id}/subsections/reorder`
+- **Auth:** Authenticated
+- **Path Params:** `note_id` (`UUID`)
+- **Work:** Reorders subsections under the specified parent section by updating `order_index` according to the provided UUID list.
+- **Request Body (`SubsectionReorder`):**
+  ```json
+  {
+    "order": ["uuid"]
+  }
+  ```
+- **Response (`200 OK` — `NoteOut`)**
+
 ### `GET /notes/{note_id}`
 - **Auth:** Authenticated
 - **Path Params:** `note_id` (`UUID`)
-- **Work:** Retrieves a single note (including `content`) belonging to the logged-in user.
+- **Work:** Retrieves a single note or subsection (including `content` and `subsections`) belonging to the logged-in user.
 - **Request Body:** None
 - **Response (`200 OK` — `NoteOut`)**
 
 ### `PATCH /notes/{note_id}`
 - **Auth:** Authenticated
 - **Path Params:** `note_id` (`UUID`)
-- **Work:** Renames a note and/or updates its HTML/text content.
+- **Work:** Renames a note/subsection, updates its HTML/text content, and/or updates its `order_index`.
 - **Request Body (`NoteUpdate` — all fields optional):**
   ```json
   {
     "title": "string (1–255 chars) | null",
-    "content": "string (max 200,000 chars) | null"
+    "content": "string (max 200,000 chars) | null",
+    "order_index": 0
   }
   ```
 - **Response (`200 OK` — `NoteOut`)**
@@ -609,7 +657,7 @@
 ### `DELETE /notes/{note_id}`
 - **Auth:** Authenticated
 - **Path Params:** `note_id` (`UUID`)
-- **Work:** Deletes a note belonging to the logged-in user.
+- **Work:** Deletes a note or subsection belonging to the logged-in user.
 - **Request Body:** None
 - **Response (`204 No Content`)**
 
