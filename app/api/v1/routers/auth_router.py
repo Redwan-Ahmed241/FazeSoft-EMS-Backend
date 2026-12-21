@@ -15,7 +15,22 @@ from uuid import UUID
 from sqlalchemy import select, func
 
 from app.models.role_permission import Permission, Role, RolePermission, UserRole
-from app.schemas.user import UserCreate, UserLogin, UserOut, Token, EmployeeCreate, ProfileUpdate, RoleChangeRequest
+from app.schemas.user import (
+    UserCreate,
+    UserLogin,
+    UserOut,
+    Token,
+    EmployeeCreate,
+    ProfileUpdate,
+    RoleChangeRequest,
+    MessageResponse,
+    ForgotPasswordRequest,
+    VerifyOTPRequest,
+    VerifyOTPResponse,
+    ResetPasswordRequest,
+    DeleteAccountRequest,
+)
+
 
 def require_permission(permission_name: str):
     """FastAPI dependency that verifies the current user has the required permission."""
@@ -97,6 +112,52 @@ async def get_me(
 ):
     """Return the currently authenticated user."""
     return await AuthService.get_me(db, current_user)
+
+
+@router.post("/auth/forgot-password", response_model=MessageResponse)
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Request a 6-digit email OTP to reset a forgotten password."""
+    return await AuthService.forgot_password(db, payload)
+
+
+@router.post("/auth/verify-otp", response_model=VerifyOTPResponse)
+async def verify_otp(
+    payload: VerifyOTPRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Verify a password reset OTP and return a short-lived signed reset token."""
+    return await AuthService.verify_otp(db, payload)
+
+
+@router.post("/auth/reset-password", response_model=MessageResponse)
+async def reset_password(
+    payload: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Reset the user's password using a valid reset token obtained from verify-otp."""
+    return await AuthService.reset_password(db, payload)
+
+
+@router.post("/auth/me/delete-otp", response_model=MessageResponse)
+async def request_delete_account_otp(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Request an email OTP to confirm account deletion (for passwordless/OAuth accounts)."""
+    return await AuthService.request_delete_account_otp(db, current_user)
+
+
+@router.delete("/auth/me", response_model=MessageResponse)
+async def delete_me(
+    payload: DeleteAccountRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Soft-delete the currently authenticated user's account after confirmation."""
+    return await AuthService.delete_me(db, current_user, payload)
 
 
 @router.get("/auth/users", response_model=List[UserOut])

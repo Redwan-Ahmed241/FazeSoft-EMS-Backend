@@ -1,17 +1,46 @@
 """
 app/services/auth_service.py — Business logic for authentication & user management.
 """
-from datetime import datetime, timezone
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, update, func
 
 from app.models.user import User
+from app.models.password_reset_otp import PasswordResetOTP
 from app.models.role_permission import Role, UserRole, Permission, RolePermission
-from app.schemas.user import UserCreate, UserLogin, UserOut, Token, EmployeeCreate, ProfileUpdate
-from app.core.auth import ADMIN_ROLES, get_password_hash, verify_password, create_access_token
+from app.schemas.user import (
+    UserCreate,
+    UserLogin,
+    UserOut,
+    Token,
+    EmployeeCreate,
+    ProfileUpdate,
+    MessageResponse,
+    ForgotPasswordRequest,
+    VerifyOTPRequest,
+    VerifyOTPResponse,
+    ResetPasswordRequest,
+    DeleteAccountRequest,
+)
+from app.core.auth import (
+    ADMIN_ROLES,
+    get_password_hash,
+    verify_password,
+    create_access_token,
+    create_password_reset_token,
+    verify_password_reset_token,
+)
+from app.services.email_service import EmailService
+
+OTP_EXPIRY_MINUTES = 10
+OTP_MAX_ATTEMPTS = 5
+RESET_TOKEN_EXPIRY_MINUTES = 10
+OTP_PURPOSE_PASSWORD_RESET = "password_reset"
+OTP_PURPOSE_ACCOUNT_DELETION = "account_deletion"
 
 
 async def _resolve_rbac_role(db: AsyncSession, user_id) -> tuple[str, Optional[str], Optional[str], list[str]]:
@@ -49,6 +78,101 @@ def _user_out(user: User, role_info: tuple[str, Optional[str], Optional[str], li
     return data
 
 
+async def _issue_otp(db: AsyncSession, user: User, purpose: str) -> str:
+    """Invalidate prior unused OTPs for (user, purpose), store a new hashed 6-digit OTP, and return plaintext."""
+    await db.execute(
+        update(PasswordResetOTP)
+        .where(
+            PasswordResetOTP.user_id == user.id,
+            PasswordResetOTP.purpose == purpose,
+            PasswordResetOTP.is_used.is_(False),
+        )
+        .values(is_used=True)
+    )
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    otp_record = PasswordResetOTP(
+        user_id=user.id,
+        email=user.email.strip().lower(),
+        purpose=purpose,
+        otp_hash=get_password_hash(otp),
+        attempts=0,
+        is_used=False,
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=OTP_EXPIRY_MINUTES),
+    )
+    db.add(otp_record)
+    await db.commit()
+    return otp
+
+
+async def _verify_latest_otp(
+    db: AsyncSession,
+    *,
+    purpose: str,
+    otp: str,
+    email: Optional[str] = None,
+    user_id: Optional[UUID] = None,
+) -> PasswordResetOTP:
+    """Validate the latest unused OTP for a user or email with expiry and retry lockout."""
+    stmt = select(PasswordResetOTP).where(
+        PasswordResetOTP.purpose == purpose,
+        PasswordResetOTP.is_used.is_(False),
+    )
+    if user_id is not None:
+        stmt = stmt.where(PasswordResetOTP.user_id == user_id)
+    elif email is not None:
+        stmt = stmt.where(func.lower(PasswordResetOTP.email) == email.strip().lower())
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired OTP.",
+        )
+
+    stmt = stmt.order_by(PasswordResetOTP.created_at.desc()).limit(1)
+    result = await db.execute(stmt)
+    otp_record = result.scalar_one_or_none()
+
+    if not otp_record:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired OTP.",
+        )
+
+    now = datetime.now(timezone.utc)
+    if otp_record.expires_at < now:
+        otp_record.is_used = True
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="OTP has expired. Please request a new code.",
+        )
+
+    if otp_record.attempts >= OTP_MAX_ATTEMPTS:
+        otp_record.is_used = True
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Maximum verification attempts exceeded. Please request a new code.",
+        )
+
+    if not verify_password(otp, otp_record.otp_hash):
+        otp_record.attempts += 1
+        if otp_record.attempts >= OTP_MAX_ATTEMPTS:
+            otp_record.is_used = True
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Maximum verification attempts exceeded. Please request a new code.",
+            )
+        remaining = OTP_MAX_ATTEMPTS - otp_record.attempts
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid OTP. {remaining} attempt(s) remaining.",
+        )
+
+    return otp_record
+
+
 class AuthService:
     @staticmethod
     async def signup(db: AsyncSession, payload: UserCreate) -> Token:
@@ -80,7 +204,7 @@ class AuthService:
         result = await db.execute(select(User).where(User.email == payload.email))
         user = result.scalar_one_or_none()
 
-        if not user or not verify_password(payload.password, user.hashed_password):
+        if not user or not user.hashed_password or not verify_password(payload.password, user.hashed_password):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Incorrect email or password.",
@@ -110,7 +234,7 @@ class AuthService:
         user = User(
             email=payload.email,
             encrypted_password=get_password_hash(payload.password),
-raw_user_meta_data={
+            raw_user_meta_data={
                 "full_name": payload.full_name,
                 "job_title": payload.job_title,
                 "department": payload.department,
@@ -281,3 +405,210 @@ raw_user_meta_data={
         await db.commit()
         await db.refresh(user)
         return _user_out(user, await _resolve_rbac_role(db, user.id))
+
+    @staticmethod
+    async def forgot_password(
+        db: AsyncSession, payload: ForgotPasswordRequest
+    ) -> MessageResponse:
+        """
+        Issue a 6-digit password reset OTP for an active account matching the email.
+        Always returns a generic message to prevent email enumeration.
+        """
+        generic_response = MessageResponse(
+            message="If an account with that email exists, a verification code has been sent."
+        )
+        normalized_email = payload.email.strip().lower()
+        result = await db.execute(
+            select(User).where(
+                func.lower(User.email) == normalized_email,
+                User.deleted_at.is_(None),
+                User.banned_until.is_(None),
+            )
+        )
+        user = result.scalar_one_or_none()
+        if not user:
+            return generic_response
+
+        otp = await _issue_otp(db, user, OTP_PURPOSE_PASSWORD_RESET)
+        await EmailService.send_password_reset_otp_email(
+            recipient_email=user.email,
+            recipient_name=user.full_name or "Team Member",
+            otp=otp,
+            expiry_minutes=OTP_EXPIRY_MINUTES,
+        )
+        return generic_response
+
+    @staticmethod
+    async def verify_otp(
+        db: AsyncSession, payload: VerifyOTPRequest
+    ) -> VerifyOTPResponse:
+        """
+        Verify a 6-digit password reset OTP and issue a short-lived signed reset token.
+        Leaves the OTP unused until reset_password consumes it so the reset token is single-use.
+        """
+        otp_record = await _verify_latest_otp(
+            db,
+            purpose=OTP_PURPOSE_PASSWORD_RESET,
+            otp=payload.otp,
+            email=payload.email,
+        )
+
+        # Ensure the associated user is still active before issuing a reset token
+        user_result = await db.execute(
+            select(User).where(
+                User.id == otp_record.user_id,
+                User.deleted_at.is_(None),
+                User.banned_until.is_(None),
+            )
+        )
+        user = user_result.scalar_one_or_none()
+        if not user:
+            otp_record.is_used = True
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired OTP.",
+            )
+
+        reset_token = create_password_reset_token(
+            user_id=str(otp_record.user_id),
+            email=otp_record.email,
+            otp_id=str(otp_record.id),
+            expires_minutes=RESET_TOKEN_EXPIRY_MINUTES,
+        )
+        return VerifyOTPResponse(
+            message="OTP verified successfully. You may now reset your password.",
+            reset_token=reset_token,
+            expires_in_minutes=RESET_TOKEN_EXPIRY_MINUTES,
+        )
+
+    @staticmethod
+    async def reset_password(
+        db: AsyncSession, payload: ResetPasswordRequest
+    ) -> MessageResponse:
+        """Reset a user's password using a valid, single-use password reset token."""
+        token_payload = verify_password_reset_token(payload.reset_token)
+        normalized_email = payload.email.strip().lower()
+        if token_payload["email"].strip().lower() != normalized_email:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Reset token does not match the provided email.",
+            )
+
+        try:
+            otp_uuid = UUID(token_payload["otp_id"])
+            user_uuid = UUID(token_payload["sub"])
+        except (ValueError, TypeError):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired reset token.",
+            )
+
+        otp_result = await db.execute(
+            select(PasswordResetOTP).where(
+                PasswordResetOTP.id == otp_uuid,
+                PasswordResetOTP.user_id == user_uuid,
+                PasswordResetOTP.purpose == OTP_PURPOSE_PASSWORD_RESET,
+            )
+        )
+        otp_record = otp_result.scalar_one_or_none()
+        if not otp_record or otp_record.is_used:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Reset token has already been used or is invalid.",
+            )
+
+        user_result = await db.execute(
+            select(User).where(
+                User.id == user_uuid,
+                User.deleted_at.is_(None),
+                User.banned_until.is_(None),
+            )
+        )
+        user = user_result.scalar_one_or_none()
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User account not found or inactive.",
+            )
+
+        user.encrypted_password = get_password_hash(payload.new_password)
+        otp_record.is_used = True
+        await db.execute(
+            update(PasswordResetOTP)
+            .where(
+                PasswordResetOTP.user_id == user.id,
+                PasswordResetOTP.purpose == OTP_PURPOSE_PASSWORD_RESET,
+                PasswordResetOTP.is_used.is_(False),
+            )
+            .values(is_used=True)
+        )
+        await db.commit()
+
+        return MessageResponse(message="Password has been reset successfully.")
+
+    @staticmethod
+    async def request_delete_account_otp(
+        db: AsyncSession, current_user: User
+    ) -> MessageResponse:
+        """Issue a 6-digit OTP email for confirming account deletion (for passwordless/OAuth users)."""
+        otp = await _issue_otp(db, current_user, OTP_PURPOSE_ACCOUNT_DELETION)
+        await EmailService.send_account_deletion_otp_email(
+            recipient_email=current_user.email,
+            recipient_name=current_user.full_name or "Team Member",
+            otp=otp,
+            expiry_minutes=OTP_EXPIRY_MINUTES,
+        )
+        return MessageResponse(
+            message="A verification code has been sent to your email address to confirm account deletion."
+        )
+
+    @staticmethod
+    async def delete_me(
+        db: AsyncSession, current_user: User, payload: DeleteAccountRequest
+    ) -> MessageResponse:
+        """
+        Soft-delete the authenticated user's account after confirming password
+        (or email OTP for passwordless/OAuth accounts), then send a confirmation email.
+        """
+        if current_user.hashed_password:
+            if not payload.password:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Password confirmation is required to delete your account.",
+                )
+            if not verify_password(payload.password, current_user.hashed_password):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Incorrect password.",
+                )
+        else:
+            if not payload.otp:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Email OTP confirmation is required to delete your account. Request one via POST /api/v1/auth/me/delete-otp.",
+                )
+            otp_record = await _verify_latest_otp(
+                db,
+                purpose=OTP_PURPOSE_ACCOUNT_DELETION,
+                otp=payload.otp,
+                user_id=current_user.id,
+            )
+            otp_record.is_used = True
+
+        current_user.deleted_at = datetime.now(timezone.utc)
+        await db.execute(
+            update(PasswordResetOTP)
+            .where(
+                PasswordResetOTP.user_id == current_user.id,
+                PasswordResetOTP.is_used.is_(False),
+            )
+            .values(is_used=True)
+        )
+        await db.commit()
+
+        await EmailService.send_account_deleted_email(
+            recipient_email=current_user.email,
+            recipient_name=current_user.full_name or "Team Member",
+        )
+        return MessageResponse(message="Your account has been deleted successfully.")

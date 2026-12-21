@@ -77,6 +77,29 @@ async def update_schema():
             );
         """))
 
+        print("Creating password_reset_otps table...")
+        await conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS public.password_reset_otps (
+                id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+                email varchar(255) NOT NULL,
+                purpose varchar(50) NOT NULL DEFAULT 'password_reset',
+                otp_hash varchar(255) NOT NULL,
+                attempts integer NOT NULL DEFAULT 0,
+                is_used boolean NOT NULL DEFAULT false,
+                expires_at timestamptz NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now()
+            );
+        """))
+        await conn.execute(text("""
+            CREATE INDEX IF NOT EXISTS ix_password_reset_otps_user_id
+            ON public.password_reset_otps (user_id);
+        """))
+        await conn.execute(text("""
+            CREATE INDEX IF NOT EXISTS ix_password_reset_otps_email_purpose
+            ON public.password_reset_otps (email, purpose);
+        """))
+
         print("Enabling RLS on interviews...")
         await conn.execute(text("ALTER TABLE public.interviews ENABLE ROW LEVEL SECURITY;"))
 

@@ -73,6 +73,11 @@ Content-Type: application/json
 | `POST` | `/api/auth/login` | ❌ | Login with credentials |
 | `POST` | `/api/auth/create-employee` | ❌ | Create employee login account |
 | `GET` | `/api/auth/me` | ✅ | Get current authenticated user |
+| `DELETE` | `/api/auth/me` | ✅ | Soft-delete current authenticated user (password or OTP confirmation) |
+| `POST` | `/api/auth/me/delete-otp` | ✅ | Request email OTP to confirm account deletion (passwordless/OAuth users) |
+| `POST` | `/api/auth/forgot-password` | ❌ | Request a 6-digit email OTP to reset password |
+| `POST` | `/api/auth/verify-otp` | ❌ | Verify password reset OTP and get short-lived reset token |
+| `POST` | `/api/auth/reset-password` | ❌ | Reset password using single-use reset token |
 | `GET` | `/api/auth/users` | ✅ | List all registered users (for team member assignment) |
 
 ---
@@ -218,6 +223,168 @@ Authorization: Bearer <token>
   "created_at": "2026-08-10T12:00:00"
 }
 ```
+
+---
+
+### POST /api/v1/auth/forgot-password
+*(Also available at `POST /api/auth/forgot-password`)*
+
+Generates a 6-digit OTP (stored bcrypt-hashed in `password_reset_otps` with 10-minute expiry and max 5 attempts), invalidates any previous unused password-reset OTPs for that user, and emails the code. Always returns a generic `200` message to prevent email enumeration.
+
+**Request**
+```
+POST http://localhost:8000/api/v1/auth/forgot-password
+Content-Type: application/json
+
+Body:
+{
+  "email": "user@example.com"
+}
+```
+
+**Response (200):**
+```json
+{
+  "message": "If an account with that email exists, a verification code has been sent."
+}
+```
+
+**Errors:**
+- `422` — Invalid email format
+
+---
+
+### POST /api/v1/auth/verify-otp
+*(Also available at `POST /api/auth/verify-otp`)*
+
+Validates the 6-digit OTP against the latest unused `password_reset` OTP for the email. On success, returns a short-lived (10-minute) signed `reset_token` (`type: "password_reset"`), which cannot be used as a Bearer access token.
+
+**Request**
+```
+POST http://localhost:8000/api/v1/auth/verify-otp
+Content-Type: application/json
+
+Body:
+{
+  "email": "user@example.com",
+  "otp": "123456"
+}
+```
+
+**Response (200):**
+```json
+{
+  "message": "OTP verified successfully. You may now reset your password.",
+  "reset_token": "eyJhbGciOiJIUzI1NiIs...",
+  "expires_in_minutes": 10
+}
+```
+
+**Errors:**
+- `400` — Invalid or expired OTP (includes remaining attempt count on mismatch)
+- `422` — Validation error (OTP must be exactly 6 numeric digits)
+- `429` — Maximum verification attempts exceeded (OTP invalidated; request a new code)
+
+---
+
+### POST /api/v1/auth/reset-password
+*(Also available at `POST /api/auth/reset-password`)*
+
+Updates the user's password hash using the single-use `reset_token` from `/verify-otp` and immediately marks the OTP as used so it cannot be replayed.
+
+**Request**
+```
+POST http://localhost:8000/api/v1/auth/reset-password
+Content-Type: application/json
+
+Body:
+{
+  "email": "user@example.com",
+  "reset_token": "eyJhbGciOiJIUzI1NiIs...",
+  "new_password": "newsecurepassword123"
+}
+```
+
+**Response (200):**
+```json
+{
+  "message": "Password has been reset successfully."
+}
+```
+
+**Errors:**
+- `400` — Invalid, expired, mismatched, or already-used reset token
+- `404` — User account not found or inactive
+- `422` — Password shorter than 6 characters or invalid email
+
+---
+
+### POST /api/v1/auth/me/delete-otp
+*(Also available at `POST /api/auth/me/delete-otp`)*
+
+Issues a 6-digit email OTP (`purpose: "account_deletion"`) for confirming self-service account deletion (used by passwordless/OAuth accounts where `encrypted_password` is `null`).
+
+**Request**
+```
+POST http://localhost:8000/api/v1/auth/me/delete-otp
+Content-Type: application/json
+Authorization: Bearer <token>
+```
+
+**Response (200):**
+```json
+{
+  "message": "A verification code has been sent to your email address to confirm account deletion."
+}
+```
+
+**Errors:**
+- `401` — Missing or invalid token
+
+---
+
+### DELETE /api/v1/auth/me
+*(Also available at `DELETE /api/auth/me`)*
+
+Soft-deletes the authenticated user's account (`auth.users.deleted_at = now()`), invalidates all unused OTPs for that user, blocks future logins/token usage, and sends a final confirmation email. Preserves historical project/team/task records.
+- Password-based accounts must provide `password`.
+- Passwordless/OAuth accounts must provide `otp` (requested via `POST /api/v1/auth/me/delete-otp`).
+
+**Request (password-based account)**
+```
+DELETE http://localhost:8000/api/v1/auth/me
+Content-Type: application/json
+Authorization: Bearer <token>
+
+Body:
+{
+  "password": "currentpassword123"
+}
+```
+
+**Request (passwordless / OAuth account)**
+```
+DELETE http://localhost:8000/api/v1/auth/me
+Content-Type: application/json
+Authorization: Bearer <token>
+
+Body:
+{
+  "otp": "123456"
+}
+```
+
+**Response (200):**
+```json
+{
+  "message": "Your account has been deleted successfully."
+}
+```
+
+**Errors:**
+- `400` — Missing confirmation (`password` or `otp`), or invalid/expired OTP
+- `401` — Missing/invalid token or incorrect password
+- `429` — Maximum OTP verification attempts exceeded (OAuth flow)
 
 ---
 

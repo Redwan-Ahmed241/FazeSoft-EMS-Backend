@@ -63,6 +63,45 @@ def decode_token(token: str) -> dict:
         )
 
 
+def create_password_reset_token(
+    user_id: str, email: str, otp_id: str, expires_minutes: int = 10
+) -> str:
+    """Create a short-lived signed token specifically for completing password reset."""
+    return create_access_token(
+        data={
+            "sub": user_id,
+            "email": email,
+            "otp_id": otp_id,
+            "type": "password_reset",
+        },
+        expires_delta=timedelta(minutes=expires_minutes),
+    )
+
+
+def verify_password_reset_token(token: str) -> dict:
+    """Validate a password reset token and return its claims."""
+    try:
+        payload = decode_token(token)
+    except HTTPException:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired reset token.",
+        )
+
+    if (
+        payload.get("type") != "password_reset"
+        or not payload.get("sub")
+        or not payload.get("email")
+        or not payload.get("otp_id")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired reset token.",
+        )
+
+    return payload
+
+
 # ─────────────────────────────────────────────────────────────
 #  FastAPI Dependency — Current User
 # ─────────────────────────────────────────────────────────────
@@ -81,6 +120,13 @@ async def get_current_user(
     from app.models.user import User  # avoid circular import
 
     payload = decode_token(credentials.credentials)
+    token_type = payload.get("type")
+    if token_type is not None and token_type != "access":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token type",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     user_id: str = payload.get("sub")
 
     # Single-purpose tokens (email verification) are not sessions.
