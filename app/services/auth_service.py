@@ -1,13 +1,16 @@
 """
 app/services/auth_service.py — Business logic for authentication & user management.
 """
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete, update, func
+from sqlalchemy import case, select, delete, update, func
+
+logger = logging.getLogger("hiremate.auth")
 
 from app.models.user import User
 from app.models.password_reset_otp import PasswordResetOTP
@@ -38,6 +41,7 @@ from app.services.email_service import EmailService
 
 OTP_EXPIRY_MINUTES = 10
 OTP_MAX_ATTEMPTS = 5
+OTP_COOLDOWN_SECONDS = 60
 RESET_TOKEN_EXPIRY_MINUTES = 10
 OTP_PURPOSE_PASSWORD_RESET = "password_reset"
 OTP_PURPOSE_ACCOUNT_DELETION = "account_deletion"
@@ -78,8 +82,36 @@ def _user_out(user: User, role_info: tuple[str, Optional[str], Optional[str], li
     return data
 
 
-async def _issue_otp(db: AsyncSession, user: User, purpose: str) -> str:
-    """Invalidate prior unused OTPs for (user, purpose), store a new hashed 6-digit OTP, and return plaintext."""
+async def _issue_otp(
+    db: AsyncSession, user: User, purpose: str
+) -> Optional[tuple[str, UUID]]:
+    """
+    Enforce a per-(user_id, purpose) cooldown, invalidate prior unused OTPs,
+    store a new hashed 6-digit OTP, and return (plaintext, otp_id) — or None
+    when silently throttled for password_reset.
+    """
+    now = datetime.now(timezone.utc)
+    latest_result = await db.execute(
+        select(PasswordResetOTP.created_at)
+        .where(
+            PasswordResetOTP.user_id == user.id,
+            PasswordResetOTP.purpose == purpose,
+        )
+        .order_by(PasswordResetOTP.created_at.desc())
+        .limit(1)
+    )
+    latest_created_at = latest_result.scalar_one_or_none()
+    if latest_created_at is not None:
+        if latest_created_at.tzinfo is None:
+            latest_created_at = latest_created_at.replace(tzinfo=timezone.utc)
+        if (now - latest_created_at) < timedelta(seconds=OTP_COOLDOWN_SECONDS):
+            if purpose == OTP_PURPOSE_ACCOUNT_DELETION:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Please wait before requesting another code.",
+                )
+            return None
+
     await db.execute(
         update(PasswordResetOTP)
         .where(
@@ -97,11 +129,11 @@ async def _issue_otp(db: AsyncSession, user: User, purpose: str) -> str:
         otp_hash=get_password_hash(otp),
         attempts=0,
         is_used=False,
-        expires_at=datetime.now(timezone.utc) + timedelta(minutes=OTP_EXPIRY_MINUTES),
+        expires_at=now + timedelta(minutes=OTP_EXPIRY_MINUTES),
     )
     db.add(otp_record)
     await db.commit()
-    return otp
+    return otp, otp_record.id
 
 
 async def _verify_latest_otp(
@@ -155,16 +187,30 @@ async def _verify_latest_otp(
         )
 
     if not verify_password(otp, otp_record.otp_hash):
-        otp_record.attempts += 1
-        if otp_record.attempts >= OTP_MAX_ATTEMPTS:
-            otp_record.is_used = True
-            await db.commit()
+        inc_result = await db.execute(
+            update(PasswordResetOTP)
+            .where(
+                PasswordResetOTP.id == otp_record.id,
+                PasswordResetOTP.is_used.is_(False),
+                PasswordResetOTP.attempts < OTP_MAX_ATTEMPTS,
+            )
+            .values(
+                attempts=PasswordResetOTP.attempts + 1,
+                is_used=case(
+                    (PasswordResetOTP.attempts + 1 >= OTP_MAX_ATTEMPTS, True),
+                    else_=False,
+                ),
+            )
+            .returning(PasswordResetOTP.attempts, PasswordResetOTP.is_used)
+        )
+        row = inc_result.first()
+        await db.commit()
+        if row is None or row[1] or row[0] >= OTP_MAX_ATTEMPTS:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Maximum verification attempts exceeded. Please request a new code.",
             )
-        remaining = OTP_MAX_ATTEMPTS - otp_record.attempts
-        await db.commit()
+        remaining = OTP_MAX_ATTEMPTS - row[0]
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid OTP. {remaining} attempt(s) remaining.",
@@ -429,13 +475,22 @@ class AuthService:
         if not user:
             return generic_response
 
-        otp = await _issue_otp(db, user, OTP_PURPOSE_PASSWORD_RESET)
-        await EmailService.send_password_reset_otp_email(
+        issued = await _issue_otp(db, user, OTP_PURPOSE_PASSWORD_RESET)
+        if issued is None:
+            return generic_response
+        otp, otp_id = issued
+        sent = await EmailService.send_password_reset_otp_email(
             recipient_email=user.email,
             recipient_name=user.full_name or "Team Member",
             otp=otp,
             expiry_minutes=OTP_EXPIRY_MINUTES,
         )
+        if not sent:
+            logger.error("Failed to send password reset OTP email to %s", user.email)
+            await db.execute(
+                delete(PasswordResetOTP).where(PasswordResetOTP.id == otp_id)
+            )
+            await db.commit()
         return generic_response
 
     @staticmethod
@@ -504,18 +559,22 @@ class AuthService:
                 detail="Invalid or expired reset token.",
             )
 
-        otp_result = await db.execute(
-            select(PasswordResetOTP).where(
+        consume_result = await db.execute(
+            update(PasswordResetOTP)
+            .where(
                 PasswordResetOTP.id == otp_uuid,
                 PasswordResetOTP.user_id == user_uuid,
                 PasswordResetOTP.purpose == OTP_PURPOSE_PASSWORD_RESET,
+                PasswordResetOTP.is_used.is_(False),
+                PasswordResetOTP.expires_at > datetime.now(timezone.utc),
             )
+            .values(is_used=True)
         )
-        otp_record = otp_result.scalar_one_or_none()
-        if not otp_record or otp_record.is_used:
+        if (consume_result.rowcount or 0) == 0:
+            await db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Reset token has already been used or is invalid.",
+                detail="Reset token or code has expired, already been used, or is invalid.",
             )
 
         user_result = await db.execute(
@@ -527,13 +586,13 @@ class AuthService:
         )
         user = user_result.scalar_one_or_none()
         if not user:
+            await db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="User account not found or inactive.",
             )
 
         user.encrypted_password = get_password_hash(payload.new_password)
-        otp_record.is_used = True
         await db.execute(
             update(PasswordResetOTP)
             .where(
@@ -552,13 +611,25 @@ class AuthService:
         db: AsyncSession, current_user: User
     ) -> MessageResponse:
         """Issue a 6-digit OTP email for confirming account deletion (for passwordless/OAuth users)."""
-        otp = await _issue_otp(db, current_user, OTP_PURPOSE_ACCOUNT_DELETION)
-        await EmailService.send_account_deletion_otp_email(
+        otp, otp_id = await _issue_otp(db, current_user, OTP_PURPOSE_ACCOUNT_DELETION)
+        sent = await EmailService.send_account_deletion_otp_email(
             recipient_email=current_user.email,
             recipient_name=current_user.full_name or "Team Member",
             otp=otp,
             expiry_minutes=OTP_EXPIRY_MINUTES,
         )
+        if not sent:
+            logger.error(
+                "Failed to send account deletion OTP email to %s", current_user.email
+            )
+            await db.execute(
+                delete(PasswordResetOTP).where(PasswordResetOTP.id == otp_id)
+            )
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Failed to send verification code email. Please try again later.",
+            )
         return MessageResponse(
             message="A verification code has been sent to your email address to confirm account deletion."
         )
@@ -594,7 +665,22 @@ class AuthService:
                 otp=payload.otp,
                 user_id=current_user.id,
             )
-            otp_record.is_used = True
+            consume_result = await db.execute(
+                update(PasswordResetOTP)
+                .where(
+                    PasswordResetOTP.id == otp_record.id,
+                    PasswordResetOTP.user_id == current_user.id,
+                    PasswordResetOTP.purpose == OTP_PURPOSE_ACCOUNT_DELETION,
+                    PasswordResetOTP.is_used.is_(False),
+                )
+                .values(is_used=True)
+            )
+            if (consume_result.rowcount or 0) == 0:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid or expired OTP.",
+                )
 
         current_user.deleted_at = datetime.now(timezone.utc)
         await db.execute(

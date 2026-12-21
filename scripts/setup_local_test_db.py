@@ -64,7 +64,7 @@ class _SQLiteUUID(TypeDecorator):
         return value
 
 
-def _attach_utc(target, _context) -> None:
+def _attach_utc(target, _context, _attrs=None) -> None:
     """SQLite drops tzinfo on DateTime columns; re-attach UTC on load."""
     for attr in ("created_at", "expires_at", "deleted_at", "banned_until"):
         if hasattr(target, attr):
