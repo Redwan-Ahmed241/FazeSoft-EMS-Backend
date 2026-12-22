@@ -1,6 +1,7 @@
 """
 app/core/auth.py — JWT token utilities and password hashing.
 """
+import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -61,6 +62,15 @@ def decode_token(token: str) -> dict:
             detail="Invalid or expired token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+def password_fingerprint(encrypted_password: Optional[str]) -> str:
+    """Short, non-reversible marker of the current password hash.
+
+    Stored in access tokens as "pwv"; a reset changes the hash, so older tokens stop working.
+    Tokens issued before this claim existed carry none and stay valid until they expire.
+    """
+    return hashlib.sha256((encrypted_password or "").encode("utf-8")).hexdigest()[:16]
 
 
 def create_password_reset_token(
@@ -146,6 +156,14 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found or inactive",
+        )
+
+    pwv = payload.get("pwv")
+    if pwv is not None and pwv != password_fingerprint(user.encrypted_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired. Please sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     user.role_names = await _load_role_names(db, user)

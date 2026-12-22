@@ -1,7 +1,7 @@
 """
 app/api/v1/routers/auth_router.py — Signup, Login, Employee Creation, and Me endpoints.
 """
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -117,27 +117,36 @@ async def get_me(
 @router.post("/auth/forgot-password", response_model=MessageResponse)
 async def forgot_password(
     payload: ForgotPasswordRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
     """Request a 6-digit email OTP to reset a forgotten password."""
-    return await AuthService.forgot_password(db, payload)
+    # Keyed on what the caller typed, so the limit gives away nothing about the account.
+    await rate_limit.hit(db, f"forgot-ip:{rate_limit.client_ip(request)}", 20, 3600)
+    await rate_limit.hit(db, f"forgot-email:{payload.email.strip().lower()}", 5, 3600)
+    return await AuthService.forgot_password(db, payload, background_tasks)
 
 
 @router.post("/auth/verify-otp", response_model=VerifyOTPResponse)
 async def verify_otp(
     payload: VerifyOTPRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Verify a password reset OTP and return a short-lived signed reset token."""
+    await rate_limit.hit(db, f"otp-ip:{rate_limit.client_ip(request)}", 30, 900)
     return await AuthService.verify_otp(db, payload)
 
 
 @router.post("/auth/reset-password", response_model=MessageResponse)
 async def reset_password(
     payload: ResetPasswordRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Reset the user's password using a valid reset token obtained from verify-otp."""
+    await rate_limit.hit(db, f"otp-ip:{rate_limit.client_ip(request)}", 30, 900)
     return await AuthService.reset_password(db, payload)
 
 

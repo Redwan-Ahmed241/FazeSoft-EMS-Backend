@@ -223,18 +223,12 @@ class EmailService:
                     html_content,
                 )
                 email_id = res.get("id", "accepted") if isinstance(res, dict) else "accepted"
-                logger.info(
-                    "%s delivered via Resend to %s (ID: %s)",
-                    log_context,
-                    recipient_email,
-                    email_id,
-                )
+                logger.info("%s delivered via Resend (ID: %s)", log_context, email_id)
                 return True
             except Exception as e:
                 logger.warning(
-                    "Resend API delivery (%s) to %s failed: %s. Attempting SMTP if configured...",
+                    "Resend API delivery (%s) failed: %s. Attempting SMTP if configured...",
                     log_context,
-                    recipient_email,
                     e,
                 )
 
@@ -257,13 +251,13 @@ class EmailService:
                     settings.SMTP_TLS,
                     settings.SMTP_SSL,
                 )
-                logger.info("%s delivered via SMTP to %s", log_context, recipient_email)
+                logger.info("%s delivered via SMTP", log_context)
                 return True
             except Exception as e:
-                logger.error("SMTP delivery (%s) to %s failed: %s", log_context, recipient_email, e)
+                logger.error("SMTP delivery (%s) failed: %s", log_context, e)
                 return False
 
-        logger.info("No email credentials configured; %s to %s skipped.", log_context, recipient_email)
+        logger.info("No email credentials configured; %s skipped.", log_context)
         return False
 
     @staticmethod
@@ -465,7 +459,7 @@ class EmailService:
                 log_context="Password reset OTP email",
             )
         except Exception as err:
-            logger.error("Unexpected error in send_password_reset_otp_email to %s: %s", recipient_email, err, exc_info=True)
+            logger.error("Unexpected error in send_password_reset_otp_email: %s", err, exc_info=True)
             return False
 
     @staticmethod
@@ -513,7 +507,7 @@ class EmailService:
                 log_context="Account deletion OTP email",
             )
         except Exception as err:
-            logger.error("Unexpected error in send_account_deletion_otp_email to %s: %s", recipient_email, err, exc_info=True)
+            logger.error("Unexpected error in send_account_deletion_otp_email: %s", err, exc_info=True)
             return False
 
     @staticmethod
@@ -545,7 +539,7 @@ class EmailService:
                 log_context="Account deleted confirmation email",
             )
         except Exception as err:
-            logger.error("Unexpected error in send_account_deleted_email to %s: %s", recipient_email, err, exc_info=True)
+            logger.error("Unexpected error in send_account_deleted_email: %s", err, exc_info=True)
             return False
 
 

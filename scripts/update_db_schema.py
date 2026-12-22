@@ -100,6 +100,44 @@ async def update_schema():
             ON public.password_reset_otps (email, purpose);
         """))
 
+        # Supabase exposes every public table to the anon key. This table holds
+        # OTP hashes, so close it: the backend role bypasses RLS.
+        await conn.execute(text("ALTER TABLE public.password_reset_otps ENABLE ROW LEVEL SECURITY;"))
+        await conn.execute(text("""
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                    REVOKE ALL ON public.password_reset_otps FROM anon;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                    REVOKE ALL ON public.password_reset_otps FROM authenticated;
+                END IF;
+            END $$;
+        """))
+
+        await conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS public.rate_limit (
+                key text PRIMARY KEY,
+                window_start timestamptz NOT NULL DEFAULT now(),
+                hits integer NOT NULL DEFAULT 1
+            );
+        """))
+
+        # Supabase exposes every public table to the anon key. This table holds
+        # OTP hashes, so close it: the backend role bypasses RLS.
+        await conn.execute(text("ALTER TABLE public.rate_limit ENABLE ROW LEVEL SECURITY;"))
+        await conn.execute(text("""
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                    REVOKE ALL ON public.rate_limit FROM anon;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                    REVOKE ALL ON public.rate_limit FROM authenticated;
+                END IF;
+            END $$;
+        """))
+
         print("Enabling RLS on interviews...")
         await conn.execute(text("ALTER TABLE public.interviews ENABLE ROW LEVEL SECURITY;"))
 

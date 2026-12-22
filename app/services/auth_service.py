@@ -6,12 +6,13 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
-from fastapi import HTTPException, status
+from fastapi import BackgroundTasks, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import case, select, delete, update, func
 
 logger = logging.getLogger("hiremate.auth")
 
+from app.core.database import AsyncSessionLocal
 from app.models.user import User
 from app.models.password_reset_otp import PasswordResetOTP
 from app.models.role_permission import Role, UserRole, Permission, RolePermission
@@ -34,6 +35,7 @@ from app.core.auth import (
     get_password_hash,
     verify_password,
     create_access_token,
+    password_fingerprint,
     create_password_reset_token,
     verify_password_reset_token,
 )
@@ -45,6 +47,26 @@ OTP_COOLDOWN_SECONDS = 60
 RESET_TOKEN_EXPIRY_MINUTES = 10
 OTP_PURPOSE_PASSWORD_RESET = "password_reset"
 OTP_PURPOSE_ACCOUNT_DELETION = "account_deletion"
+
+# One message for every password-reset code failure, so answers do not show
+# whether an account or a pending code exists.
+GENERIC_OTP_ERROR = "Invalid or expired code. Please request a new one."
+DELETED_EMAIL_DOMAIN = "deleted.invalid"
+
+
+async def _deliver_reset_otp(email: str, name: Optional[str], otp: str, otp_id: UUID) -> None:
+    """Send the reset code after the response is sent; drop the code if it could not be delivered."""
+    sent = await EmailService.send_password_reset_otp_email(
+        recipient_email=email,
+        recipient_name=name or "Team Member",
+        otp=otp,
+        expiry_minutes=OTP_EXPIRY_MINUTES,
+    )
+    if not sent:
+        logger.error("Failed to send password reset OTP email (otp_id=%s)", otp_id)
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete(PasswordResetOTP).where(PasswordResetOTP.id == otp_id))
+            await session.commit()
 
 
 async def _resolve_rbac_role(db: AsyncSession, user_id) -> tuple[str, Optional[str], Optional[str], list[str]]:
@@ -91,6 +113,8 @@ async def _issue_otp(
     when silently throttled for password_reset.
     """
     now = datetime.now(timezone.utc)
+    # Lock the user row so two concurrent requests cannot both pass the cooldown.
+    await db.execute(select(User.id).where(User.id == user.id).with_for_update())
     latest_result = await db.execute(
         select(PasswordResetOTP.created_at)
         .where(
@@ -242,7 +266,9 @@ class AuthService:
         await db.refresh(user)
 
         role = await _resolve_rbac_role(db, user.id)
-        token = create_access_token(data={"sub": str(user.id)})
+        token = create_access_token(
+            data={"sub": str(user.id), "pwv": password_fingerprint(user.encrypted_password)}
+        )
         return Token(access_token=token, user=_user_out(user, role))
 
     @staticmethod
@@ -263,7 +289,9 @@ class AuthService:
             )
 
         role = await _resolve_rbac_role(db, user.id)
-        token = create_access_token(data={"sub": str(user.id)})
+        token = create_access_token(
+            data={"sub": str(user.id), "pwv": password_fingerprint(user.encrypted_password)}
+        )
         return Token(access_token=token, user=_user_out(user, role))
 
     @staticmethod
@@ -454,11 +482,15 @@ class AuthService:
 
     @staticmethod
     async def forgot_password(
-        db: AsyncSession, payload: ForgotPasswordRequest
+        db: AsyncSession,
+        payload: ForgotPasswordRequest,
+        background_tasks: BackgroundTasks,
     ) -> MessageResponse:
         """
         Issue a 6-digit password reset OTP for an active account matching the email.
-        Always returns a generic message to prevent email enumeration.
+        Always returns a generic message, and does the same amount of work for
+        unknown addresses, so neither the text nor the response time shows whether
+        an account exists. The email is sent after the response.
         """
         generic_response = MessageResponse(
             message="If an account with that email exists, a verification code has been sent."
@@ -473,24 +505,16 @@ class AuthService:
         )
         user = result.scalar_one_or_none()
         if not user:
+            get_password_hash("000000")  # same hashing cost as issuing a real code
             return generic_response
 
         issued = await _issue_otp(db, user, OTP_PURPOSE_PASSWORD_RESET)
         if issued is None:
             return generic_response
         otp, otp_id = issued
-        sent = await EmailService.send_password_reset_otp_email(
-            recipient_email=user.email,
-            recipient_name=user.full_name or "Team Member",
-            otp=otp,
-            expiry_minutes=OTP_EXPIRY_MINUTES,
+        background_tasks.add_task(
+            _deliver_reset_otp, user.email, user.full_name, otp, otp_id
         )
-        if not sent:
-            logger.error("Failed to send password reset OTP email to %s", user.email)
-            await db.execute(
-                delete(PasswordResetOTP).where(PasswordResetOTP.id == otp_id)
-            )
-            await db.commit()
         return generic_response
 
     @staticmethod
@@ -501,12 +525,16 @@ class AuthService:
         Verify a 6-digit password reset OTP and issue a short-lived signed reset token.
         Leaves the OTP unused until reset_password consumes it so the reset token is single-use.
         """
-        otp_record = await _verify_latest_otp(
-            db,
-            purpose=OTP_PURPOSE_PASSWORD_RESET,
-            otp=payload.otp,
-            email=payload.email,
-        )
+        try:
+            otp_record = await _verify_latest_otp(
+                db,
+                purpose=OTP_PURPOSE_PASSWORD_RESET,
+                otp=payload.otp,
+                email=payload.email,
+            )
+        except HTTPException:
+            # Attempt counts are already saved; the caller only learns "try again".
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=GENERIC_OTP_ERROR)
 
         # Ensure the associated user is still active before issuing a reset token
         user_result = await db.execute(
@@ -520,10 +548,7 @@ class AuthService:
         if not user:
             otp_record.is_used = True
             await db.commit()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid or expired OTP.",
-            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=GENERIC_OTP_ERROR)
 
         reset_token = create_password_reset_token(
             user_id=str(otp_record.user_id),
@@ -619,9 +644,7 @@ class AuthService:
             expiry_minutes=OTP_EXPIRY_MINUTES,
         )
         if not sent:
-            logger.error(
-                "Failed to send account deletion OTP email to %s", current_user.email
-            )
+            logger.error("Failed to send account deletion OTP email (user_id=%s)", current_user.id)
             await db.execute(
                 delete(PasswordResetOTP).where(PasswordResetOTP.id == otp_id)
             )
@@ -649,8 +672,9 @@ class AuthService:
                     detail="Password confirmation is required to delete your account.",
                 )
             if not verify_password(payload.password, current_user.hashed_password):
+                # Not 401: clients treat 401 as an expired session and sign the user out.
                 raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Incorrect password.",
                 )
         else:
@@ -682,7 +706,11 @@ class AuthService:
                     detail="Invalid or expired OTP.",
                 )
 
+        original_email = current_user.email
+        original_name = current_user.full_name or "Team Member"
         current_user.deleted_at = datetime.now(timezone.utc)
+        # Free the address so the person can register again later.
+        current_user.email = f"deleted-{current_user.id}@{DELETED_EMAIL_DOMAIN}"
         await db.execute(
             update(PasswordResetOTP)
             .where(
@@ -694,7 +722,7 @@ class AuthService:
         await db.commit()
 
         await EmailService.send_account_deleted_email(
-            recipient_email=current_user.email,
-            recipient_name=current_user.full_name or "Team Member",
+            recipient_email=original_email,
+            recipient_name=original_name,
         )
         return MessageResponse(message="Your account has been deleted successfully.")
