@@ -4,7 +4,7 @@ from typing import List, Optional
 from uuid import UUID
 
 from fastapi import BackgroundTasks, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.notification import Notification
@@ -149,6 +149,27 @@ class TaskService:
         )
         tasks = result.scalars().all()
         return [TaskOut.model_validate(t) for t in tasks]
+
+    @staticmethod
+    async def get_tasks_for_user(user_id: UUID, db: AsyncSession) -> List[TaskOut]:
+        result = await db.execute(
+            select(Task).where(Task.assigned_to == user_id).order_by(Task.created_at.desc())
+        )
+        return [TaskOut.model_validate(t) for t in result.scalars().all()]
+
+    @staticmethod
+    async def get_team_tasks(user: User, everyone: bool, db: AsyncSession) -> List[TaskOut]:
+        query = select(Task).order_by(Task.created_at.desc())
+        if not everyone:
+            department = func.coalesce(
+                func.nullif(User.raw_user_meta_data["department"].astext, ""), "General"
+            )
+            teammates = select(User.id).where(
+                func.lower(department) == (user.department or "General").lower()
+            )
+            query = query.where(or_(Task.assigned_to == user.id, Task.assigned_to.in_(teammates)))
+        result = await db.execute(query)
+        return [TaskOut.model_validate(t) for t in result.scalars().all()]
 
     @staticmethod
     async def get_task_by_id(

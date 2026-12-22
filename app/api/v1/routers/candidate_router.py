@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, require_verified
 from app.models.user import User
 from app.schemas.candidate import CandidateCreate, CandidateUpdate, CandidateStatusUpdate, CandidateOut
 from app.services.candidate_service import CandidateService
@@ -14,7 +14,7 @@ from app.services.candidate_service import CandidateService
 router = APIRouter(
     prefix="/candidates",
     tags=["Candidates"],
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_verified)],
 )
 
 

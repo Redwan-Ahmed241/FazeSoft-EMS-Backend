@@ -24,6 +24,7 @@ class User(Base):
     encrypted_password = Column(String(255), nullable=True)
     raw_user_meta_data = Column(JSONB, nullable=True)
     raw_app_meta_data = Column(JSONB, nullable=True)
+    email_confirmed_at = Column(DateTime(timezone=True), nullable=True)
     banned_until = Column(DateTime(timezone=True), nullable=True)
     deleted_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(
@@ -58,6 +59,18 @@ class User(Base):
     @property
     def avatar(self) -> Optional[str]:
         return (self.raw_user_meta_data or {}).get("avatar")
+
+    @property
+    def skills(self) -> Optional[str]:
+        return (self.raw_user_meta_data or {}).get("skills")
+
+    @property
+    def department(self) -> Optional[str]:
+        return (self.raw_user_meta_data or {}).get("department")
+
+    @property
+    def employment_status(self) -> Optional[str]:
+        return (self.raw_user_meta_data or {}).get("employment_status")
 
     @property
     def role(self) -> str:

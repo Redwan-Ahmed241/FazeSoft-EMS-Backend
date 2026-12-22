@@ -19,7 +19,6 @@ ALGORITHM = settings.ALGORITHM
 ACCESS_TOKEN_EXPIRE_MINUTES = settings.ACCESS_TOKEN_EXPIRE_MINUTES
 
 bearer_scheme = HTTPBearer(auto_error=False)
-optional_bearer_scheme = HTTPBearer(auto_error=False)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -84,6 +83,10 @@ async def get_current_user(
     payload = decode_token(credentials.credentials)
     user_id: str = payload.get("sub")
 
+    # Single-purpose tokens (email verification) are not sessions.
+    if payload.get("purpose"):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token")
+
     if not user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -99,27 +102,62 @@ async def get_current_user(
             detail="User not found or inactive",
         )
 
+    user.role_names = await _load_role_names(db, user)
     return user
 
 
-async def get_optional_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(optional_bearer_scheme),
-    db: AsyncSession = Depends(get_db),
-):
-    """Optionally validate Bearer token if provided, returning User or None without throwing 401."""
-    if not credentials:
-        return None
-    try:
-        from app.models.user import User
-        payload = decode_token(credentials.credentials)
-        user_id: str = payload.get("sub")
-        if not user_id:
-            return None
-        result = await db.execute(select(User).where(User.id == user_id))
-        user = result.scalar_one_or_none()
-        return user if (user and user.is_active) else None
-    except Exception:
-        return None
+# ─────────────────────────────────────────────────────────────
+#  Roles
+#  Sources: user_role table, plus raw_app_meta_data (server-writable only).
+#  Compared lower-case. Anything unknown is treated as not allowed.
+# ─────────────────────────────────────────────────────────────
+
+ADMIN_ROLES = frozenset({"admin", "cto", "head_of_operations"})
+STAFF_ROLES = ADMIN_ROLES | {"hr", "hr_manager"}
+
+
+async def _load_role_names(db: AsyncSession, user) -> frozenset:
+    from app.models.role_permission import Role, UserRole
+
+    result = await db.execute(
+        select(Role.name)
+        .join(UserRole, UserRole.role_id == Role.id)
+        .where(UserRole.user_id == user.id)
+    )
+    names = {r.strip().lower() for r in result.scalars().all() if r}
+    names.add(user.role.strip().lower())
+    return frozenset(names)
+
+
+def _roles(user) -> frozenset:
+    return getattr(user, "role_names", frozenset())
+
+
+def is_staff(user) -> bool:
+    return bool(_roles(user) & STAFF_ROLES)
+
+
+def is_internal(user) -> bool:
+    """Any employee. A self-registered account only holds 'candidate'."""
+    return bool(_roles(user) - {"candidate"})
+
+
+async def require_staff(current_user=Depends(get_current_user)):
+    if not is_staff(current_user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied. HR or admin only.")
+    return current_user
+
+
+async def require_admin(current_user=Depends(get_current_user)):
+    if not _roles(current_user) & ADMIN_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied. Admin only.")
+    return current_user
+
+
+async def require_internal(current_user=Depends(get_current_user)):
+    if not is_internal(current_user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied. Employees only.")
+    return current_user
 
 
 # ─────────────────────────────────────────────────────────────
@@ -179,3 +217,13 @@ def require_role_and_permission(role_name: str, permission_name: str):
         return current_user
 
     return dependency
+
+
+async def require_verified(current_user=Depends(get_current_user)):
+    """Records are matched by email, so an applicant must have proved they own it."""
+    if not is_internal(current_user) and not current_user.email_confirmed_at:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Verify your email first. Check your inbox, or sign in again for a new link.",
+        )
+    return current_user

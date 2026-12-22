@@ -38,6 +38,7 @@ class Permission(Base):
     __tablename__ = "permission"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name = Column(Text, nullable=False)  # code, e.g. "assign_task"
     perm_desc = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=True)
 

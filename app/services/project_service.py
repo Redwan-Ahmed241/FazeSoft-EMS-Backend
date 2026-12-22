@@ -83,20 +83,20 @@ class ProjectService:
                 detail=f"Project with id={project_id} not found.",
             )
 
-        updates = payload.model_dump(exclude_unset=True)
-        if "project_code" in updates and updates["project_code"] != project.project_code:
-            existing = await db.execute(
+        # exclude_none: every editable column is NOT NULL
+        updates = payload.model_dump(exclude_unset=True, exclude_none=True)
+        code = updates.get("project_code")
+        if code and code != project.project_code:
+            clash = await db.execute(
                 select(Project).where(
-                    Project.project_code == updates["project_code"],
-                    Project.project_id != project_id,
+                    Project.project_code == code, Project.project_id != project_id
                 )
             )
-            if existing.scalar_one_or_none():
+            if clash.scalar_one_or_none():
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Project with code '{updates['project_code']}' already exists.",
+                    detail=f"Project with code '{code}' already exists.",
                 )
-
         for field, value in updates.items():
             setattr(project, field, value)
         await db.commit()
