@@ -25,6 +25,12 @@ class PreparedStatementNames(unittest.TestCase):
     def test_statement_cache_stays_off(self):
         self.assertEqual(engine_options(POOLER_URL)["connect_args"]["prepared_statement_cache_size"], 0)
 
+    def test_asyncpgs_own_statement_cache_stays_off(self):
+        # Without this, asyncpg's internal queries (e.g. JSON codec setup on
+        # every new connection) still use auto-incrementing names and can
+        # collide on the pooler, even though our own queries are covered above.
+        self.assertEqual(engine_options(POOLER_URL)["connect_args"]["statement_cache_size"], 0)
+
 
 class PoolChoice(unittest.TestCase):
     def test_pooler_url_uses_null_pool(self):
