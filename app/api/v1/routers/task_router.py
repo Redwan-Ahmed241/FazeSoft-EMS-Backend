@@ -1,7 +1,7 @@
 """
 app/api/v1/routers/task_router.py — Task management endpoints.
 """
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
@@ -91,14 +91,16 @@ async def create_task(
 )
 async def get_all_tasks(
     project_id: UUID,
+    team_id: Optional[UUID] = None,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Fetch all tasks for a project. Protected: Any authenticated user."""
+    """Fetch all tasks for a project (optionally filtered by team_id). Protected: Any authenticated user."""
     _ = current_user
     return await TaskService.get_all_tasks(
         project_id=project_id,
         db=db,
+        team_id=team_id,
     )
 
 
@@ -164,7 +166,7 @@ async def update_task(
             is_privileged = True
 
     if not is_privileged:
-        from app.models.task import Task
+        from app.models.task import Task, TaskAssignee
         task_res = await db.execute(
             select(Task).where(
                 Task.task_id == task_id,
@@ -177,10 +179,21 @@ async def update_task(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Task with id={task_id} not found in project {project_id}.",
             )
-        if task.assigned_to != current_user.id:
+        assignee_res = await db.execute(
+            select(TaskAssignee.user_id).where(
+                TaskAssignee.task_id == task_id,
+                TaskAssignee.user_id == current_user.id,
+            )
+        )
+        if assignee_res.scalar_one_or_none() is None:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied. You do not have permission to update this task.",
+            )
+        if payload.status is not None and payload.status.value == "Done":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only a reviewer with 'assign_task' permission can mark a task as Done.",
             )
 
     return await TaskService.update_task(

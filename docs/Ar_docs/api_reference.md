@@ -85,7 +85,7 @@
 - **Response (`200 OK` — `Token`):** Returns `access_token`, `token_type`, and `user` (`UserOut`).
 
 ### `POST /auth/create-employee`
-- **Auth:** Authenticated + Permission `change_role`
+- **Auth:** Authenticated + Permission `manage_role`
 - **Work:** Creates a new employee login account (used by HR/Admin).
 - **Request Body (`EmployeeCreate`):**
   ```json
@@ -104,23 +104,74 @@
 - **Request Body:** None
 - **Response (`200 OK` — `UserOut`)**
 
-### `GET /auth/users` | `GET /users`
+### `GET /users`
 - **Auth:** Authenticated (`get_current_user`)
 - **Work:** Lists all registered users (typically used for team member and task assignment).
 - **Request Body:** None
 - **Response (`200 OK` — `List[UserOut]`)**
 
-### `PATCH /users/{user_id}/role`
-- **Auth:** Authenticated + Permission `change_role`
+### `GET /roles`
+- **Auth:** Authenticated + Permission `view_roles`
+- **Work:** Lists all roles along with their assigned permissions.
+- **Request Body:** None
+- **Response (`200 OK` — `RolesListResponse`):** Returns `{ "success": true, "message": "OK", "data": [...] }` with each role's `id`, `name`, `created_at`, and `role_permissions` (including nested `permission` objects).
+
+### `GET /roles/{role_id}`
+- **Auth:** Authenticated + Permission `view_roles`
+- **Path Params:** `role_id` (`UUID`)
+- **Work:** Fetches a single role by ID with its `role_permissions` and nested `permission` objects.
+- **Request Body:** None
+- **Response (`200 OK` — `RoleSingleResponse`)**
+
+### `GET /roles/user/{user_id}`
+- **Auth:** Authenticated + Permission `view_roles`
 - **Path Params:** `user_id` (`UUID`)
-- **Work:** Changes the assigned role of a target user.
-- **Request Body (`RoleChangeRequest`):**
+- **Work:** Lists all roles assigned to a specific user (with `assigned_by`, `created_at`, and nested `role`).
+- **Request Body:** None
+- **Response (`200 OK` — `UserRolesListResponse`)**
+
+### `POST /roles/assign`
+- **Auth:** Authenticated + Permission `manage_roles`
+- **Work:** Assigns a role to a user (replaces any existing role so each user holds 1 role, and syncs `raw_app_meta_data.role`; returns `409 Conflict` if that exact role is already assigned).
+- **Request Body (`AssignRoleRequest`):**
   ```json
   {
-    "role_name": "string (required)"
+    "userId": "uuid (required)",
+    "roleId": "uuid (required)"
   }
   ```
-- **Response (`200 OK` — `UserOut`)**
+- **Response (`201 Created` — `AssignRoleResponse`)**
+
+### `DELETE /roles/revoke`
+- **Auth:** Authenticated + Permission `manage_roles`
+- **Work:** Revokes a role from a user.
+- **Request Body (`AssignRoleRequest`):**
+  ```json
+  {
+    "userId": "uuid (required)",
+    "roleId": "uuid (required)"
+  }
+  ```
+- **Response (`200 OK` — `CountResponse`):** `{ "success": true, "message": "OK", "data": { "count": 1 } }`
+
+### `POST /roles/{role_id}/permissions`
+- **Auth:** Authenticated + Permission `manage_roles`
+- **Path Params:** `role_id` (`UUID`)
+- **Work:** Attaches a permission to a role (`409 Conflict` if already assigned).
+- **Request Body (`AttachPermissionRequest`):**
+  ```json
+  {
+    "permissionId": "uuid (required)"
+  }
+  ```
+- **Response (`201 Created` — `AttachPermissionResponse`)**
+
+### `DELETE /roles/{role_id}/permissions/{permission_id}`
+- **Auth:** Authenticated + Permission `manage_roles`
+- **Path Params:** `role_id` (`UUID`), `permission_id` (`UUID`)
+- **Work:** Detaches a permission from a role.
+- **Request Body:** None
+- **Response (`200 OK` — `CountResponse`):** `{ "success": true, "message": "OK", "data": { "count": 1 } }`
 
 ---
 
@@ -343,7 +394,7 @@
 - **Response (`200 OK` — `List[UserOut]`)**
 
 ### `POST /projects`
-- **Auth:** Authenticated + Role `CTO` AND Permission `create_project`
+- **Auth:** Authenticated + Permission `create_project`
 - **Work:** Creates a new project linked to a client and optional manager.
 - **Request Body (`ProjectCreate`):**
   ```json
@@ -379,7 +430,7 @@
 - **Response (`200 OK` — `ProjectOut`)**
 
 ### `PUT /projects/{project_id}`
-- **Auth:** Authenticated + Role `CTO` AND Permission `create_project`
+- **Auth:** Authenticated + Permission `create_project`
 - **Path Params:** `project_id` (`UUID`)
 - **Work:** Updates editable project fields.
 - **Request Body (`ProjectUpdate` — all fields optional):**
@@ -397,11 +448,30 @@
 - **Response (`200 OK` — `ProjectOut`)**
 
 ### `DELETE /projects/{project_id}`
-- **Auth:** Authenticated + Role `CTO` AND Permission `create_project`
+- **Auth:** Authenticated + Permission `create_project`
 - **Path Params:** `project_id` (`UUID`)
 - **Work:** Deletes a project and removes its project-team links.
 - **Request Body:** None
 - **Response (`204 No Content`)**
+
+### `GET /projects/{project_id}/env`
+- **Auth:** Authenticated (restricted to users related to the project: `manager_id` or a member of an assigned team)
+- **Path Params:** `project_id` (`UUID`)
+- **Work:** Retrieves the project's `.env`-style text content (returns empty `content` if none has been saved yet).
+- **Request Body:** None
+- **Response (`200 OK` — `ProjectEnvOut`)**
+
+### `PUT /projects/{project_id}/env`
+- **Auth:** Authenticated (restricted to users related to the project: `manager_id` or a member of an assigned team)
+- **Path Params:** `project_id` (`UUID`)
+- **Work:** Creates or replaces the project's `.env`-style text content.
+- **Request Body (`ProjectEnvUpdate`):**
+  ```json
+  {
+    "content": "string (required)"
+  }
+  ```
+- **Response (`200 OK` — `ProjectEnvOut`)**
 
 ---
 
@@ -488,26 +558,29 @@
 > **Prefixes:** `/api/v1/projects/{project_id}/tasks` and `/api/projects/{project_id}/tasks`
 
 ### `POST /projects/{project_id}/tasks`
-- **Auth:** Authenticated + Permission `assign_task`
+- **Auth:** Authenticated + Permission `assign_task` + related to the project (`CTO`, `manager_id`, or assigned team member)
 - **Path Params:** `project_id` (`UUID`)
-- **Work:** Creates a new task inside a project and triggers background notification work (`BackgroundTasks`).
+- **Work:** Creates a new task inside a project (assigned to a `team_id`, to `assigned_to` members, or both) and triggers background notifications/emails for any assigned members.
 - **Request Body (`TaskCreate`):**
   ```json
   {
     "title": "string (1–255 chars, required)",
     "description": "string (min 1 char, required)",
     "priority": "Low | Medium | High",
-    "assigned_to": "uuid (required)",
+    "team_id": "uuid | null (optional)",
+    "assigned_to": ["uuid"] | null,
     "deadline": "YYYY-MM-DD (required)"
   }
   ```
   - `priority` defaults to `"Medium"`.
+  - When `team_id` is set, any `assigned_to` users must belong to that specific team.
 - **Response (`201 Created` — `TaskOut`)**
 
 ### `GET /projects/{project_id}/tasks`
 - **Auth:** Authenticated (`get_current_user`)
 - **Path Params:** `project_id` (`UUID`)
-- **Work:** Lists all tasks belonging to a project.
+- **Query Params:** `team_id` (`UUID`, optional) — filter tasks belonging to a specific team.
+- **Work:** Lists all tasks belonging to a project (optionally filtered by `team_id`).
 - **Request Body:** None
 - **Response (`200 OK` — `List[TaskOut]`)**
 
@@ -519,17 +592,18 @@
 - **Response (`200 OK` — `TaskOut`)**
 
 ### `PATCH /projects/{project_id}/tasks/{task_id}`
-- **Auth:** Authenticated — allowed if user has role in `("cto", "hr", "hr_manager", "head_of_operations", "senior_frontend", "senior_backend")`, has `update_task` permission, **or** is the task's `assigned_to` user.
+- **Auth:** Authenticated — allowed if user has role in `("cto", "hr", "hr_manager", "head_of_operations", "senior_frontend", "senior_backend")`, has `update_task` permission, **or** is one of the task's assignees.
 - **Path Params:** `project_id` (`UUID`), `task_id` (`UUID`)
-- **Work:** Partially updates task fields (status, priority, assignee, deadline, etc.) and dispatches background notifications.
+- **Work:** Partially updates task fields (status, priority, assignees, deadline, etc.) and dispatches background notifications.
 - **Request Body (`TaskUpdate` — all fields optional):**
   ```json
   {
     "title": "string (1–255 chars) | null",
     "description": "string (min 1 char) | null",
-    "status": "Todo | In Progress | Done | null",
+    "status": "Todo | In Progress | In Review | Done | null",
     "priority": "Low | Medium | High | null",
-    "assigned_to": "uuid | null",
+    "team_id": "uuid | null",
+    "assigned_to": ["uuid"] | null,
     "deadline": "YYYY-MM-DD | null"
   }
   ```
@@ -542,9 +616,9 @@
 > **Prefixes:** `/api/v1/tasks/{task_id}/submissions` and `/api/tasks/{task_id}/submissions`
 
 ### `POST /tasks/{task_id}/submissions`
-- **Auth:** Authenticated (restricted to the user assigned to the task)
+- **Auth:** Authenticated (restricted to users assigned to the task)
 - **Path Params:** `task_id` (`UUID`)
-- **Work:** Creates a work submission for an assigned task (task status remains `In Progress`).
+- **Work:** Creates a work submission for an assigned task, moves the task status to `In Review`, and notifies the assigner. Rejects with `409 Conflict` if the task is already `In Review` or `Done`.
 - **Request Body (`SubmissionCreate`):**
   ```json
   {
@@ -555,11 +629,24 @@
 - **Response (`201 Created` — `SubmissionOut`)**
 
 ### `GET /tasks/{task_id}/submissions`
-- **Auth:** Authenticated (restricted in service layer to Tier 1 + Tier 2 / `assign_task` permission or admin/HR role)
+- **Auth:** Authenticated (restricted in service layer to Tier 1 + Tier 2 / `assign_task` permission or admin/HR role, and related to the task's project)
 - **Path Params:** `task_id` (`UUID`)
 - **Work:** Fetches all submissions for a given task.
 - **Request Body:** None
 - **Response (`200 OK` — `List[SubmissionOut]`)**
+
+### `POST /tasks/{task_id}/review`
+- **Auth:** Authenticated + Permission `assign_task` + related to the task's project (`CTO`, `manager_id`, assigned team member, or `task.assigned_by`)
+- **Path Params:** `task_id` (`UUID`)
+- **Work:** Senior review for a task currently in `In Review`. `"approve"` marks the task `Done`; `"reject"` returns it to `In Progress` so assignees can resubmit. Notifies all task assignees.
+- **Request Body (`TaskReviewRequest`):**
+  ```json
+  {
+    "decision": "approve | reject",
+    "feedback": "string | null (optional)"
+  }
+  ```
+- **Response (`200 OK` — `TaskOut`)**
 
 ---
 

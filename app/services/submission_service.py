@@ -8,11 +8,14 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.notification import Notification
 from app.models.role_permission import Permission, Role, RolePermission, UserRole
 from app.models.submission import TaskSubmission
-from app.models.task import Task
+from app.models.task import Task, TaskAssignee, TaskStatus
 from app.models.user import User
-from app.schemas.submission import SubmissionCreate, SubmissionOut
+from app.schemas.submission import SubmissionCreate, SubmissionOut, TaskReviewRequest
+from app.schemas.task import TaskOut
+from app.services.project_service import ProjectService
 
 
 class SubmissionService:
@@ -24,10 +27,8 @@ class SubmissionService:
         db: AsyncSession,
     ) -> SubmissionOut:
         """
-        Creates a task submission record.
-        submitted_by is auto-set to current_user.id.
-        Task status stays In Progress — do NOT change it.
-        Protected: authenticated user who is assigned_to that task only.
+        Creates a task submission record and moves the task to In Review.
+        Protected: authenticated user assigned to that task only.
         """
         task = await db.get(Task, task_id)
         if not task:
@@ -36,10 +37,22 @@ class SubmissionService:
                 detail=f"Task with id={task_id} not found.",
             )
 
-        if task.assigned_to != current_user.id:
+        assignee_res = await db.execute(
+            select(TaskAssignee.user_id).where(
+                TaskAssignee.task_id == task_id,
+                TaskAssignee.user_id == current_user.id,
+            )
+        )
+        if assignee_res.scalar_one_or_none() is None:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied. Only the assigned user can submit work for this task.",
+                detail="Access denied. Only an assigned user can submit work for this task.",
+            )
+
+        if task.status in (TaskStatus.InReview, TaskStatus.Done):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This task is already in review or completed — no further submissions are accepted.",
             )
 
         submission = TaskSubmission(
@@ -48,13 +61,25 @@ class SubmissionService:
             commit_link=payload.commit_link,
             notes=payload.notes,
         )
+        task.status = TaskStatus.InReview
         db.add(submission)
-        await db.commit()
-        await db.refresh(submission)
 
         submitter_name = current_user.full_name or (
-            current_user.email.split("@")[0] if current_user.email else None
+            current_user.email.split("@")[0] if current_user.email else "A team member"
         )
+        if task.assigned_by and task.assigned_by != current_user.id:
+            db.add(
+                Notification(
+                    user_id=task.assigned_by,
+                    title=f"Task Ready for Review: {task.title}",
+                    message=f"{submitter_name} submitted '{task.title}' for review.",
+                    type="task",
+                    is_read=False,
+                )
+            )
+
+        await db.commit()
+        await db.refresh(submission)
 
         return SubmissionOut(
             submission_id=submission.submission_id,
@@ -124,6 +149,8 @@ class SubmissionService:
                 detail="Access denied. Requires Tier 1 (admin/hr) or Tier 2 (assign_task permission).",
             )
 
+        await ProjectService.ensure_project_related(task.project_id, current_user, db)
+
         stmt = (
             select(TaskSubmission, User)
             .outerjoin(User, User.id == TaskSubmission.submitted_by)
@@ -153,3 +180,55 @@ class SubmissionService:
             )
 
         return submissions
+
+    @staticmethod
+    async def review_task(
+        task_id: UUID,
+        payload: TaskReviewRequest,
+        current_user: User,
+        db: AsyncSession,
+    ) -> TaskOut:
+        """Approve (-> Done) or reject (-> In Progress) a task currently in In Review."""
+        task = await db.get(Task, task_id)
+        if not task:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Task with id={task_id} not found.",
+            )
+
+        if task.status != TaskStatus.InReview:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Task must be in 'In Review' status to be reviewed (current: '{task.status.value}').",
+            )
+
+        if task.assigned_by != current_user.id:
+            await ProjectService.ensure_project_related(task.project_id, current_user, db)
+
+        reviewer_name = current_user.full_name or (
+            current_user.email.split("@")[0] if current_user.email else "A reviewer"
+        )
+        if payload.decision == "approve":
+            task.status = TaskStatus.Done
+            notif_title = f"Task Approved: {task.title}"
+            notif_msg = f"'{task.title}' was approved and marked Done by {reviewer_name}."
+        else:
+            task.status = TaskStatus.InProgress
+            notif_title = f"Changes Requested: {task.title}"
+            feedback = f" Feedback: {payload.feedback}" if payload.feedback else ""
+            notif_msg = f"{reviewer_name} requested changes on '{task.title}'.{feedback}"
+
+        for uid in task.assigned_to:
+            db.add(
+                Notification(
+                    user_id=uid,
+                    title=notif_title,
+                    message=notif_msg,
+                    type="task",
+                    is_read=False,
+                )
+            )
+
+        await db.commit()
+        await db.refresh(task, ["assignees"])
+        return TaskOut.model_validate(task)

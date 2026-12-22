@@ -15,6 +15,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import relationship
 
 from app.core.database import Base
 
@@ -22,6 +23,7 @@ from app.core.database import Base
 class TaskStatus(str, enum.Enum):
     Todo = "Todo"
     InProgress = "In Progress"
+    InReview = "In Review"
     Done = "Done"
 
 
@@ -65,10 +67,10 @@ class Task(Base):
         ForeignKey("project.project_id", ondelete="CASCADE"),
         nullable=False,
     )
-    assigned_to = Column(
+    team_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("auth.users.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("teams.team_id", ondelete="SET NULL"),
+        nullable=True,
     )
     assigned_by = Column(
         UUID(as_uuid=True),
@@ -85,5 +87,35 @@ class Task(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         onupdate=func.now(),
+        nullable=False,
+    )
+
+    assignees = relationship(
+        "TaskAssignee",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
+
+    @property
+    def assigned_to(self) -> list:
+        return [a.user_id for a in self.assignees]
+
+
+class TaskAssignee(Base):
+    __tablename__ = "task_assignee"
+
+    task_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("task.task_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("auth.users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    assigned_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
         nullable=False,
     )

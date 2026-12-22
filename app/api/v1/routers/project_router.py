@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import get_current_user, require_role_and_permission
+from app.core.auth import get_current_user, require_permission
 from app.core.database import get_db
 from app.models.user import User
 from app.schemas.project import ProjectCreate, ProjectOut, ProjectListOut, ProjectUpdate
@@ -21,7 +21,7 @@ router = APIRouter(
     dependencies=[Depends(get_current_user)],
 )
 
-require_project_creator = require_role_and_permission("CTO", "create_project")
+require_project_creator = require_permission("create_project")
 
 
 @router.get("/managers", response_model=List[UserOut])
@@ -102,4 +102,4 @@ async def get_project(
     db: AsyncSession = Depends(get_db),
 ):
     """Fetch a single project by ID."""
-    return await ProjectService.get_project_by_id(db, project_id)
+    return await ProjectService.get_project_by_id(db, project_id)

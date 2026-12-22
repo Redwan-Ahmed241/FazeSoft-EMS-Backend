@@ -4,18 +4,132 @@ from typing import List, Optional
 from uuid import UUID
 
 from fastapi import BackgroundTasks, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.notification import Notification
 from app.models.project import Project
-from app.models.task import Task, TaskPriority, TaskStatus
+from app.models.task import Task, TaskAssignee, TaskPriority, TaskStatus
 from app.models.team import ProjectTeam, TeamMember
 from app.models.user import User
 from app.schemas.task import TaskCreate, TaskOut, TaskUpdate
 from app.services.email_service import EmailService
+from app.services.project_service import ProjectService
 
 logger = logging.getLogger("hiremate.tasks")
+
+
+async def _validate_project_team(
+    project_id: UUID,
+    team_id: UUID,
+    db: AsyncSession,
+) -> None:
+    """Verify team_id is assigned to project_id."""
+    link_res = await db.execute(
+        select(ProjectTeam.team_id).where(
+            ProjectTeam.project_id == project_id,
+            ProjectTeam.team_id == team_id,
+        )
+    )
+    if link_res.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Team {team_id} is not assigned to project {project_id}.",
+        )
+
+
+async def _validate_project_members(
+    project_id: UUID,
+    user_ids: List[UUID],
+    db: AsyncSession,
+    team_id: Optional[UUID] = None,
+) -> List[UUID]:
+    """Deduplicate user_ids and verify every user belongs to the target team (or any team on the project)."""
+    unique_ids = list(dict.fromkeys(user_ids))
+    if not unique_ids:
+        return []
+
+    member_stmt = (
+        select(TeamMember.user_id)
+        .join(ProjectTeam, ProjectTeam.team_id == TeamMember.team_id)
+        .where(
+            ProjectTeam.project_id == project_id,
+            TeamMember.user_id.in_(unique_ids),
+        )
+    )
+    if team_id is not None:
+        member_stmt = member_stmt.where(TeamMember.team_id == team_id)
+
+    member_result = await db.execute(member_stmt)
+    valid_ids = set(member_result.scalars().all())
+    missing = [str(uid) for uid in unique_ids if uid not in valid_ids]
+    if missing:
+        scope = f"team {team_id} in project {project_id}" if team_id else f"any team assigned to project {project_id}"
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"User(s) {', '.join(missing)} are not members of {scope}.",
+        )
+    return unique_ids
+
+
+def _add_assignment_notifications(
+    user_ids: List[UUID],
+    task_title: str,
+    project_name: str,
+    assigner_name: str,
+    db: AsyncSession,
+) -> None:
+    """Queue in-app notifications for newly assigned users."""
+    for uid in user_ids:
+        db.add(
+            Notification(
+                user_id=uid,
+                title=f"New Task Assigned: {task_title}",
+                message=f"You have been assigned task '{task_title}' in project '{project_name}' by {assigner_name}.",
+                type="task",
+                is_read=False,
+            )
+        )
+
+
+async def _dispatch_assignment_emails(
+    user_ids: List[UUID],
+    task: Task,
+    project_name: str,
+    assigner_name: str,
+    db: AsyncSession,
+    background_tasks: Optional[BackgroundTasks],
+) -> None:
+    """Send assignment emails to each newly assigned user."""
+    if not user_ids:
+        return
+    try:
+        res = await db.execute(select(User).where(User.id.in_(user_ids)))
+        priority_val = task.priority.value if hasattr(task.priority, "value") else str(task.priority)
+        deadline_val = str(task.deadline)
+
+        for assignee in res.scalars().all():
+            if not assignee.email:
+                continue
+            assignee_name = assignee.full_name or assignee.email.split("@")[0]
+            kwargs = {
+                "recipient_email": assignee.email,
+                "recipient_name": assignee_name,
+                "task_title": task.title,
+                "task_description": task.description,
+                "project_name": project_name,
+                "priority": priority_val,
+                "deadline": deadline_val,
+                "assigned_by_name": assigner_name,
+                "task_id": str(task.task_id),
+                "project_id": str(task.project_id),
+            }
+            if background_tasks is not None:
+                background_tasks.add_task(EmailService.send_task_assignment_email, **kwargs)
+            else:
+                asyncio.create_task(EmailService.send_task_assignment_email(**kwargs))
+    except Exception as e:
+        logger.warning("Failed to trigger assignment email for task %s: %s", task.task_id, e)
 
 
 class TaskService:
@@ -27,32 +141,15 @@ class TaskService:
         db: AsyncSession,
         background_tasks: Optional[BackgroundTasks] = None,
     ) -> TaskOut:
-        """Create a new task within a project and assign it to a team member."""
-        # 1. Verify project exists
-        project = await db.get(Project, project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project with id={project_id} not found.",
-            )
+        """Create a new task within a project and assign it to one or more team members."""
+        project = await ProjectService.ensure_project_related(project_id, current_user, db)
 
-        # 2. Verify assigned_to user is a member of that project's team
-        member_stmt = (
-            select(TeamMember.user_id)
-            .join(ProjectTeam, ProjectTeam.team_id == TeamMember.team_id)
-            .where(
-                ProjectTeam.project_id == project_id,
-                TeamMember.user_id == data.assigned_to,
-            )
+        if data.team_id is not None:
+            await _validate_project_team(project_id, data.team_id, db)
+
+        assignee_ids = await _validate_project_members(
+            project_id, data.assigned_to or [], db, team_id=data.team_id
         )
-        member_result = await db.execute(member_stmt)
-        if not member_result.scalar_one_or_none():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"User with id={data.assigned_to} is not a member of any team assigned to project {project_id}.",
-            )
-
-        # 3. Create task with default status and priority
         task_priority = data.priority if data.priority is not None else TaskPriority.Medium
 
         task = Task(
@@ -61,94 +158,43 @@ class TaskService:
             status=TaskStatus.Todo,
             priority=task_priority,
             project_id=project_id,
-            assigned_to=data.assigned_to,
+            team_id=data.team_id,
             assigned_by=current_user.id,
             deadline=data.deadline,
         )
         db.add(task)
+        await db.flush()
 
-        # 4. In-app notification for the assignee
+        for uid in assignee_ids:
+            db.add(TaskAssignee(task_id=task.task_id, user_id=uid))
+
         assigner_name = current_user.full_name or (
             current_user.email.split("@")[0] if current_user.email else "A team lead"
         )
-        notification = Notification(
-            user_id=data.assigned_to,
-            title=f"New Task Assigned: {data.title}",
-            message=f"You have been assigned task '{data.title}' in project '{project.project_name}' by {assigner_name}.",
-            type="task",
-            is_read=False,
-        )
-        db.add(notification)
+        _add_assignment_notifications(assignee_ids, data.title, project.project_name, assigner_name, db)
 
         await db.commit()
-        await db.refresh(task)
+        await db.refresh(task, ["assignees"])
 
-        # 5. Dispatch task assignment email to assignee
-        try:
-            assignee = await db.get(User, data.assigned_to)
-            if assignee and assignee.email:
-                assignee_name = assignee.full_name or assignee.email.split("@")[0]
-                priority_val = (
-                    task.priority.value if hasattr(task.priority, "value") else str(task.priority)
-                )
-                deadline_val = str(task.deadline)
-
-                if background_tasks is not None:
-                    background_tasks.add_task(
-                        EmailService.send_task_assignment_email,
-                        recipient_email=assignee.email,
-                        recipient_name=assignee_name,
-                        task_title=task.title,
-                        task_description=task.description,
-                        project_name=project.project_name,
-                        priority=priority_val,
-                        deadline=deadline_val,
-                        assigned_by_name=assigner_name,
-                        task_id=str(task.task_id),
-                        project_id=str(project_id),
-                    )
-                else:
-                    asyncio.create_task(
-                        EmailService.send_task_assignment_email(
-                            recipient_email=assignee.email,
-                            recipient_name=assignee_name,
-                            task_title=task.title,
-                            task_description=task.description,
-                            project_name=project.project_name,
-                            priority=priority_val,
-                            deadline=deadline_val,
-                            assigned_by_name=assigner_name,
-                            task_id=str(task.task_id),
-                            project_id=str(project_id),
-                        )
-                    )
-        except Exception as e:
-            logger.warning("Failed to trigger assignment email for task %s: %s", task.task_id, e)
-
+        await _dispatch_assignment_emails(
+            assignee_ids, task, project.project_name, assigner_name, db, background_tasks
+        )
         return TaskOut.model_validate(task)
 
     @staticmethod
     async def get_all_tasks(
         project_id: UUID,
         db: AsyncSession,
+        team_id: Optional[UUID] = None,
     ) -> List[TaskOut]:
-        """Fetch all tasks for a project ordered by created_at descending."""
-        # 1. Verify project exists
-        project = await db.get(Project, project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project with id={project_id} not found.",
-            )
+        """Fetch all tasks for a project (optionally filtered by team_id) ordered by created_at descending."""
+        project = await ProjectService.ensure_project_related(project_id, current_user, db)
 
-        # 2. Query tasks ordered by created_at desc
-        result = await db.execute(
-            select(Task)
-            .where(Task.project_id == project_id)
-            .order_by(Task.created_at.desc())
-        )
-        tasks = result.scalars().all()
-        return [TaskOut.model_validate(t) for t in tasks]
+        stmt = select(Task).where(Task.project_id == project_id)
+        if team_id is not None:
+            stmt = stmt.where(Task.team_id == team_id)
+        result = await db.execute(stmt.order_by(Task.created_at.desc()))
+        return [TaskOut.model_validate(t) for t in result.scalars().all()]
 
     @staticmethod
     async def get_task_by_id(
@@ -157,15 +203,8 @@ class TaskService:
         db: AsyncSession,
     ) -> TaskOut:
         """Fetch a single task by ID within a project."""
-        # 1. Verify project exists
-        project = await db.get(Project, project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project with id={project_id} not found.",
-            )
+        project = await ProjectService.ensure_project_related(project_id, current_user, db)
 
-        # 2. Query specific task
         result = await db.execute(
             select(Task).where(
                 Task.task_id == task_id,
@@ -191,15 +230,8 @@ class TaskService:
         background_tasks: Optional[BackgroundTasks] = None,
     ) -> TaskOut:
         """Update an existing task in a project using PATCH semantics."""
-        # 1. Verify project exists
-        project = await db.get(Project, project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project with id={project_id} not found.",
-            )
+        project = await ProjectService.ensure_project_related(project_id, current_user, db)
 
-        # 2. Verify task exists in that project
         result = await db.execute(
             select(Task).where(
                 Task.task_id == task_id,
@@ -213,106 +245,51 @@ class TaskService:
                 detail=f"Task with id={task_id} not found in project {project_id}.",
             )
 
-        # 3. Filter explicitly sent fields
         update_data = data.model_dump(exclude_unset=True)
+        for protected in ("project_id", "assigned_by", "task_id", "created_at", "updated_at"):
+            update_data.pop(protected, None)
 
-        # Ensure project_id and assigned_by are never updatable
-        update_data.pop("project_id", None)
-        update_data.pop("assigned_by", None)
-        update_data.pop("task_id", None)
-        update_data.pop("created_at", None)
-        update_data.pop("updated_at", None)
+        new_team_id = update_data.get("team_id", task.team_id)
+        if "team_id" in update_data and update_data["team_id"] is not None:
+            await _validate_project_team(project_id, update_data["team_id"], db)
 
-        # 4. If assigned_to is being updated, verify new user is still a member of the project team
-        old_assigned_to = task.assigned_to
-        reassigned_user_id = None
-        if "assigned_to" in update_data and update_data["assigned_to"] is not None:
-            new_assigned_to = update_data["assigned_to"]
-            if new_assigned_to != old_assigned_to:
-                reassigned_user_id = new_assigned_to
-            member_stmt = (
-                select(TeamMember.user_id)
-                .join(ProjectTeam, ProjectTeam.team_id == TeamMember.team_id)
-                .where(
-                    ProjectTeam.project_id == project_id,
-                    TeamMember.user_id == new_assigned_to,
-                )
+        new_assignee_ids = update_data.pop("assigned_to", None)
+        added_ids: List[UUID] = []
+        if new_assignee_ids is not None:
+            unique_new_ids = await _validate_project_members(
+                project_id, new_assignee_ids, db, team_id=new_team_id
             )
-            member_result = await db.execute(member_stmt)
-            if not member_result.scalar_one_or_none():
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"User with id={new_assigned_to} is not a member of any team assigned to project {project_id}.",
-                )
+            old_ids = set(task.assigned_to)
+            added_ids = [uid for uid in unique_new_ids if uid not in old_ids]
 
-        # 5. Apply only explicitly sent fields
+            await db.execute(delete(TaskAssignee).where(TaskAssignee.task_id == task_id))
+            for uid in unique_new_ids:
+                db.add(TaskAssignee(task_id=task_id, user_id=uid))
+        elif "team_id" in update_data and new_team_id is not None and task.assigned_to:
+            await _validate_project_members(
+                project_id, task.assigned_to, db, team_id=new_team_id
+            )
+
         for field, value in update_data.items():
+            if value is None and field != "team_id":
+                continue
             setattr(task, field, value)
 
-        # 6. If reassigned, create in-app notification for new assignee
-        if reassigned_user_id:
-            assigner_name = (
-                current_user.full_name
-                or (current_user.email.split("@")[0] if current_user.email else "A team lead")
-            ) if current_user else "A team lead"
-            notification = Notification(
-                user_id=reassigned_user_id,
-                title=f"New Task Assigned: {task.title}",
-                message=f"You have been assigned task '{task.title}' in project '{project.project_name}' by {assigner_name}.",
-                type="task",
-                is_read=False,
-            )
-            db.add(notification)
+        assigner_name = (
+            current_user.full_name
+            or (current_user.email.split("@")[0] if current_user.email else "A team lead")
+        ) if current_user else "A team lead"
+
+        if added_ids:
+            _add_assignment_notifications(added_ids, task.title, project.project_name, assigner_name, db)
 
         await db.commit()
-        await db.refresh(task)
+        await db.refresh(task, ["assignees"])
 
-        # 7. If reassigned, trigger task assignment email to new assignee
-        if reassigned_user_id:
-            try:
-                assignee = await db.get(User, reassigned_user_id)
-                if assignee and assignee.email:
-                    assignee_name = assignee.full_name or assignee.email.split("@")[0]
-                    assigner_name = (
-                        current_user.full_name
-                        or (current_user.email.split("@")[0] if current_user.email else "A team lead")
-                    ) if current_user else "A team lead"
-                    priority_val = (
-                        task.priority.value if hasattr(task.priority, "value") else str(task.priority)
-                    )
-                    deadline_val = str(task.deadline)
-
-                    if background_tasks is not None:
-                        background_tasks.add_task(
-                            EmailService.send_task_assignment_email,
-                            recipient_email=assignee.email,
-                            recipient_name=assignee_name,
-                            task_title=task.title,
-                            task_description=task.description,
-                            project_name=project.project_name,
-                            priority=priority_val,
-                            deadline=deadline_val,
-                            assigned_by_name=assigner_name,
-                            task_id=str(task.task_id),
-                            project_id=str(project_id),
-                        )
-                    else:
-                        asyncio.create_task(
-                            EmailService.send_task_assignment_email(
-                                recipient_email=assignee.email,
-                                recipient_name=assignee_name,
-                                task_title=task.title,
-                                task_description=task.description,
-                                project_name=project.project_name,
-                                priority=priority_val,
-                                deadline=deadline_val,
-                                assigned_by_name=assigner_name,
-                                task_id=str(task.task_id),
-                                project_id=str(project_id),
-                            )
-                        )
-            except Exception as e:
-                logger.warning("Failed to trigger assignment email on task update %s: %s", task.task_id, e)
+        if added_ids:
+            await _dispatch_assignment_emails(
+                added_ids, task, project.project_name, assigner_name, db, background_tasks
+            )
 
         return TaskOut.model_validate(task)
 

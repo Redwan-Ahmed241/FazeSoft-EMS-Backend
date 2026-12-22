@@ -9,7 +9,7 @@ import bcrypt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.core.database import get_db
@@ -176,6 +176,37 @@ def require_role_and_permission(role_name: str, permission_name: str):
                 detail=f"Access denied. Requires permission: {clean_perm}.",
             )
 
+        return current_user
+
+    return dependency
+
+
+def require_permission(permission_name: str):
+    """Verify the current user's role grants the given permission."""
+    from app.models.role_permission import Permission, Role, RolePermission, UserRole
+    from app.models.user import User
+
+    clean_perm = permission_name.strip()
+
+    async def dependency(
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> User:
+        result = await db.execute(
+            select(Permission.perm_desc)
+            .join(RolePermission, RolePermission.perm_id == Permission.id)
+            .join(Role, Role.id == RolePermission.role_id)
+            .join(UserRole, UserRole.role_id == Role.id)
+            .where(
+                UserRole.user_id == current_user.id,
+                func.trim(Permission.perm_desc) == clean_perm,
+            )
+        )
+        if result.scalars().first() is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied. Requires permission: {clean_perm}.",
+            )
         return current_user
 
     return dependency

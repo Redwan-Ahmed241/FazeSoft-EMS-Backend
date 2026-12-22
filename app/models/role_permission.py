@@ -31,6 +31,12 @@ class Role(Base):
         "Permission",
         secondary="role_permission",
         back_populates="roles",
+        viewonly=True,
+    )
+    role_permissions = relationship(
+        "RolePermission",
+        back_populates="role",
+        cascade="all, delete-orphan",
     )
 
 
@@ -45,12 +51,14 @@ class Permission(Base):
         "Role",
         secondary="role_permission",
         back_populates="permissions",
+        viewonly=True,
     )
 
 
 class RolePermission(Base):
     __tablename__ = "role_permission"
 
+    id = Column(UUID(as_uuid=True), default=uuid.uuid4, unique=True, nullable=False)
     role_id = Column(
         UUID(as_uuid=True), ForeignKey("role.id", ondelete="CASCADE"), primary_key=True
     )
@@ -58,13 +66,23 @@ class RolePermission(Base):
         UUID(as_uuid=True), ForeignKey("permission.id", ondelete="CASCADE"), primary_key=True
     )
 
+    role = relationship("Role", back_populates="role_permissions")
+    permission = relationship("Permission")
+
 
 class UserRole(Base):
     __tablename__ = "user_role"
 
+    id = Column(UUID(as_uuid=True), default=uuid.uuid4, unique=True, nullable=False)
     user_id = Column(
         UUID(as_uuid=True), ForeignKey("auth.users.id", ondelete="CASCADE"), primary_key=True
     )
     role_id = Column(
         UUID(as_uuid=True), ForeignKey("role.id", ondelete="CASCADE"), primary_key=True
     )
+    assigned_by = Column(
+        UUID(as_uuid=True), ForeignKey("auth.users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    role = relationship("Role")

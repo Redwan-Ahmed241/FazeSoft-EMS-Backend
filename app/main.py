@@ -27,6 +27,7 @@ from app.api.v1.routers import (
     notification_router,
     resume_router,
     project_router,
+    project_env_router,
     team_router,
     project_team_router,
 )
@@ -80,6 +81,7 @@ app.include_router(note_router, prefix="/api")
 app.include_router(notification_router, prefix="/api")
 app.include_router(resume_router, prefix="/api")
 app.include_router(project_router, prefix="/api")
+app.include_router(project_env_router, prefix="/api")
 
 
 # ─────────────────────────────────────────────────────────────

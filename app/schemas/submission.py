@@ -2,7 +2,7 @@
 app/schemas/submission.py — Pydantic schemas for Task Submissions.
 """
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 
@@ -23,3 +23,8 @@ class SubmissionOut(BaseModel):
     notes: Optional[str] = None
     submitted_at: datetime
     created_at: datetime
+
+
+class TaskReviewRequest(BaseModel):
+    decision: Literal["approve", "reject"]
+    feedback: Optional[str] = None

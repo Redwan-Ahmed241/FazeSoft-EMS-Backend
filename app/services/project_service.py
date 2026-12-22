@@ -8,6 +8,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.client import Client
 from app.models.project import Project, ProjectStatus
 from app.models.user import User
 from app.schemas.project import ProjectCreate, ProjectUpdate
@@ -29,6 +30,19 @@ class ProjectService:
                 detail=f"Project with code '{payload.project_code}' already exists.",
             )
 
+        if not await db.get(Client, payload.client_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Client with id={payload.client_id} not found.",
+            )
+
+        manager_id = payload.manager_id or current_user.id
+        if not await db.get(User, manager_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Manager with id={manager_id} not found.",
+            )
+
         project = Project(
             project_name=payload.project_name,
             project_code=payload.project_code,
@@ -36,7 +50,7 @@ class ProjectService:
             # A new project starts as "Planned"; it moves to "In Progress" once a
             # team is assigned to it (see TeamService.assign_team_to_project).
             status=ProjectStatus.Planned,
-            manager_id=payload.manager_id or current_user.id,
+            manager_id=manager_id,
             client_id=payload.client_id,
             start_date=payload.start_date,
             end_date=payload.end_date,
@@ -64,6 +78,52 @@ class ProjectService:
             .order_by(User.created_at.desc())
         )
         return list(result.scalars().all())
+
+    @staticmethod
+    async def ensure_project_related(
+        project_id: UUID,
+        current_user: User,
+        db: AsyncSession,
+    ) -> Project:
+        """Verify project exists and current_user is CTO, manager, or a team member on it."""
+        project = await db.get(Project, project_id)
+        if not project:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Project with id={project_id} not found.",
+            )
+
+        if project.manager_id == current_user.id:
+            return project
+
+        from app.models.role_permission import Role, UserRole
+        from app.models.team import ProjectTeam, TeamMember
+
+        cto_res = await db.execute(
+            select(Role.id)
+            .join(UserRole, UserRole.role_id == Role.id)
+            .where(
+                UserRole.user_id == current_user.id,
+                (Role.name.ilike("CTO")) | (Role.role_desc.ilike("CTO")),
+            )
+        )
+        if cto_res.scalars().first() is not None:
+            return project
+
+        member_res = await db.execute(
+            select(TeamMember.user_id)
+            .join(ProjectTeam, ProjectTeam.team_id == TeamMember.team_id)
+            .where(
+                ProjectTeam.project_id == project_id,
+                TeamMember.user_id == current_user.id,
+            )
+        )
+        if member_res.scalars().first() is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied. Only users related to this project can perform this action.",
+            )
+        return project
 
     @staticmethod
     async def update_project(
@@ -111,6 +171,52 @@ class ProjectService:
         return list(result.scalars().all())
 
     @staticmethod
+    async def ensure_project_related(
+        project_id: UUID,
+        current_user: User,
+        db: AsyncSession,
+    ) -> Project:
+        """Verify project exists and current_user is CTO, manager, or a team member on it."""
+        project = await db.get(Project, project_id)
+        if not project:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Project with id={project_id} not found.",
+            )
+
+        if project.manager_id == current_user.id:
+            return project
+
+        from app.models.role_permission import Role, UserRole
+        from app.models.team import ProjectTeam, TeamMember
+
+        cto_res = await db.execute(
+            select(Role.id)
+            .join(UserRole, UserRole.role_id == Role.id)
+            .where(
+                UserRole.user_id == current_user.id,
+                (Role.name.ilike("CTO")) | (Role.role_desc.ilike("CTO")),
+            )
+        )
+        if cto_res.scalars().first() is not None:
+            return project
+
+        member_res = await db.execute(
+            select(TeamMember.user_id)
+            .join(ProjectTeam, ProjectTeam.team_id == TeamMember.team_id)
+            .where(
+                ProjectTeam.project_id == project_id,
+                TeamMember.user_id == current_user.id,
+            )
+        )
+        if member_res.scalars().first() is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied. Only users related to this project can perform this action.",
+            )
+        return project
+
+    @staticmethod
     async def get_my_projects(current_user: User, db: AsyncSession) -> List[Project]:
         """
         Returns projects where current user is:
@@ -133,6 +239,52 @@ class ProjectService:
             .order_by(Project.created_at.desc())
         )
         return list(result.scalars().all())
+
+    @staticmethod
+    async def ensure_project_related(
+        project_id: UUID,
+        current_user: User,
+        db: AsyncSession,
+    ) -> Project:
+        """Verify project exists and current_user is CTO, manager, or a team member on it."""
+        project = await db.get(Project, project_id)
+        if not project:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Project with id={project_id} not found.",
+            )
+
+        if project.manager_id == current_user.id:
+            return project
+
+        from app.models.role_permission import Role, UserRole
+        from app.models.team import ProjectTeam, TeamMember
+
+        cto_res = await db.execute(
+            select(Role.id)
+            .join(UserRole, UserRole.role_id == Role.id)
+            .where(
+                UserRole.user_id == current_user.id,
+                (Role.name.ilike("CTO")) | (Role.role_desc.ilike("CTO")),
+            )
+        )
+        if cto_res.scalars().first() is not None:
+            return project
+
+        member_res = await db.execute(
+            select(TeamMember.user_id)
+            .join(ProjectTeam, ProjectTeam.team_id == TeamMember.team_id)
+            .where(
+                ProjectTeam.project_id == project_id,
+                TeamMember.user_id == current_user.id,
+            )
+        )
+        if member_res.scalars().first() is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied. Only users related to this project can perform this action.",
+            )
+        return project
 
     @staticmethod
     async def delete_project(
