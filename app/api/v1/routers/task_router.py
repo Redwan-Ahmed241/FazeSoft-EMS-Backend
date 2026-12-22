@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, is_staff, require_internal
 from app.core.database import get_db
 from app.models.role_permission import Permission, Role, RolePermission, UserRole
 from app.models.user import User
@@ -32,13 +32,13 @@ def require_permission(permission_name: str):
         db: AsyncSession = Depends(get_db),
     ) -> User:
         result = await db.execute(
-            select(Permission.perm_desc)
+            select(Permission.name)
             .join(RolePermission, RolePermission.perm_id == Permission.id)
             .join(Role, Role.id == RolePermission.role_id)
             .join(UserRole, UserRole.role_id == Role.id)
             .where(
                 UserRole.user_id == current_user.id,
-                func.trim(Permission.perm_desc) == clean_perm,
+                Permission.name == clean_perm,
             )
         )
         granted = {p.strip() for p in result.scalars().all() if p is not None}
@@ -91,10 +91,10 @@ async def create_task(
 )
 async def get_all_tasks(
     project_id: UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
-    """Fetch all tasks for a project. Protected: Any authenticated user."""
+    """Fetch all tasks for a project. Protected: employees only."""
     _ = current_user
     return await TaskService.get_all_tasks(
         project_id=project_id,
@@ -114,10 +114,10 @@ async def get_all_tasks(
 async def get_task_by_id(
     project_id: UUID,
     task_id: UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
-    """Fetch a single task by ID. Protected: Any authenticated user."""
+    """Fetch a single task by ID. Protected: employees only."""
     _ = current_user
     return await TaskService.get_task_by_id(
         project_id=project_id,
@@ -140,24 +140,26 @@ async def update_task(
     task_id: UUID,
     payload: TaskUpdate,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Update an existing task in a project.
     Allowed if user has 'update_task' permission, is admin/hr, OR is the assignee of the task.
     """
-    is_privileged = (current_user.role in ("cto", "hr", "hr_manager", "head_of_operations", "senior_frontend", "senior_backend"))
+    is_privileged = is_staff(current_user) or bool(
+        current_user.role_names & {"senior_frontend", "senior_backend"}
+    )
 
     if not is_privileged:
         perm_res = await db.execute(
-            select(Permission.perm_desc)
+            select(Permission.name)
             .join(RolePermission, RolePermission.perm_id == Permission.id)
             .join(Role, Role.id == RolePermission.role_id)
             .join(UserRole, UserRole.role_id == Role.id)
             .where(
                 UserRole.user_id == current_user.id,
-                func.trim(Permission.perm_desc) == "update_task",
+                Permission.name == "update_task",
             )
         )
         if perm_res.scalar_one_or_none() is not None:
@@ -182,6 +184,11 @@ async def update_task(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied. You do not have permission to update this task.",
             )
+        if payload.model_fields_set - {"status"}:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied. You can only change the status of your task.",
+            )
 
     return await TaskService.update_task(
         project_id=project_id,
@@ -191,3 +198,24 @@ async def update_task(
         current_user=current_user,
         background_tasks=background_tasks,
     )
+
+
+my_tasks_router = APIRouter(prefix="/tasks", tags=["Tasks"])
+
+
+@my_tasks_router.get("/mine", response_model=List[TaskOut])
+async def get_my_tasks(
+    current_user: User = Depends(require_internal),
+    db: AsyncSession = Depends(get_db),
+):
+    """All tasks assigned to the caller, across projects, in one query."""
+    return await TaskService.get_tasks_for_user(current_user.id, db)
+
+
+@my_tasks_router.get("/team", response_model=List[TaskOut])
+async def get_team_tasks(
+    current_user: User = Depends(require_internal),
+    db: AsyncSession = Depends(get_db),
+):
+    """Staff: all tasks. Others: their own department's."""
+    return await TaskService.get_team_tasks(current_user, is_staff(current_user), db)

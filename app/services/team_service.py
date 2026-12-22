@@ -77,10 +77,6 @@ class TeamService:
                 detail=f"Team with id={team_id} not found.",
             )
 
-        await db.refresh(team, ["members"])
-        for member in team.members:
-            await db.refresh(member)
-
         return TeamWithMembersOut.model_validate(team)
 
     @staticmethod

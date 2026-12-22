@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import get_current_user, require_role_and_permission
+from app.core.auth import require_staff, require_role_and_permission
 from app.core.database import get_db
 from app.models.user import User
 from app.schemas.client import ClientCreate, ClientOut
@@ -16,7 +16,7 @@ from app.services.client_service import ClientService
 router = APIRouter(
     prefix="/clients",
     tags=["Clients"],
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_staff)],
 )
 
 require_client_creator = require_role_and_permission("CTO", "create_client")
@@ -36,7 +36,7 @@ async def create_client(
 @router.get("", response_model=List[ClientOut])
 @router.get("/", response_model=List[ClientOut], include_in_schema=False)
 async def list_clients(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_staff),
     db: AsyncSession = Depends(get_db),
 ):
     """Return all clients."""
@@ -46,7 +46,7 @@ async def list_clients(
 @router.get("/{client_id}", response_model=ClientOut)
 async def get_client(
     client_id: UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_staff),
     db: AsyncSession = Depends(get_db),
 ):
     """Fetch a single client by ID."""

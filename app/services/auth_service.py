@@ -1,6 +1,7 @@
 """
 app/services/auth_service.py — Business logic for authentication & user management.
 """
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 from fastapi import HTTPException, status
@@ -9,8 +10,8 @@ from sqlalchemy import select, delete
 
 from app.models.user import User
 from app.models.role_permission import Role, UserRole, Permission, RolePermission
-from app.schemas.user import UserCreate, UserLogin, UserOut, Token, EmployeeCreate
-from app.core.auth import get_password_hash, verify_password, create_access_token
+from app.schemas.user import UserCreate, UserLogin, UserOut, Token, EmployeeCreate, ProfileUpdate
+from app.core.auth import ADMIN_ROLES, get_password_hash, verify_password, create_access_token
 
 
 async def _resolve_rbac_role(db: AsyncSession, user_id) -> tuple[str, Optional[str], Optional[str], list[str]]:
@@ -109,10 +110,13 @@ class AuthService:
         user = User(
             email=payload.email,
             encrypted_password=get_password_hash(payload.password),
-            raw_user_meta_data={
+raw_user_meta_data={
                 "full_name": payload.full_name,
                 "job_title": payload.job_title,
+                "department": payload.department,
+                "employment_status": payload.employment_status,
             },
+            email_confirmed_at=datetime.now(timezone.utc),  # staff vouch for it
         )
         db.add(user)
         await db.flush()  # runs the INSERT so on_auth_user_created can assign Candidate
@@ -244,6 +248,15 @@ class AuthService:
                 detail=f"Role '{clean_role_name}' not found.",
             )
 
+        # Only an admin may grant an admin-level role (HR with change_role must not mint a CTO).
+        if (new_role.name or "").strip().lower() in ADMIN_ROLES and not (
+            getattr(current_user, "role_names", frozenset()) & ADMIN_ROLES
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only an admin can grant this role.",
+            )
+
         # Delete existing row from user_role where user_id = target_user_id
         await db.execute(
             delete(UserRole).where(UserRole.user_id == target_user_id)
@@ -260,3 +273,11 @@ class AuthService:
         # Return updated UserOut
         updated_role_info = await _resolve_rbac_role(db, target_user.id)
         return _user_out(target_user, updated_role_info)
+
+    @staticmethod
+    async def update_profile(db: AsyncSession, user: User, payload: ProfileUpdate) -> UserOut:
+        changes = payload.model_dump(exclude_unset=True, exclude_none=True)
+        user.raw_user_meta_data = {**(user.raw_user_meta_data or {}), **changes}
+        await db.commit()
+        await db.refresh(user)
+        return _user_out(user, await _resolve_rbac_role(db, user.id))

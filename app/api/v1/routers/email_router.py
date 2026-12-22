@@ -1,12 +1,9 @@
 """
 app/api/v1/routers/email_router.py — Candidate email sending endpoint.
 """
-from typing import Optional
 from fastapi import APIRouter, Depends, status
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db
-from app.core.auth import get_optional_current_user
+from app.core.auth import require_staff
 from app.models.user import User
 from app.schemas.email import EmailSendRequest, EmailSendResponse
 from app.services.email_service import EmailService
@@ -21,8 +18,7 @@ router = APIRouter(
 @router.post("/send/", response_model=EmailSendResponse, status_code=status.HTTP_200_OK, include_in_schema=False)
 async def send_candidate_email(
     payload: EmailSendRequest,
-    current_user: Optional[User] = Depends(get_optional_current_user),
-    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_staff),
 ):
     """
     Send an email to a candidate (Interview Invite, Offer Letter, Follow Up, or Rejection).
