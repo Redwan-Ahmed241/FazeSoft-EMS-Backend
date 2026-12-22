@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, require_internal
 from app.core.database import get_db
 from app.models.role_permission import Permission, Role, RolePermission, UserRole
 from app.models.user import User
@@ -31,13 +31,13 @@ def require_permission(permission_name: str):
         db: AsyncSession = Depends(get_db),
     ) -> User:
         result = await db.execute(
-            select(Permission.perm_desc)
+            select(Permission.name)
             .join(RolePermission, RolePermission.perm_id == Permission.id)
             .join(Role, Role.id == RolePermission.role_id)
             .join(UserRole, UserRole.role_id == Role.id)
             .where(
                 UserRole.user_id == current_user.id,
-                Permission.perm_desc == permission_name,
+                Permission.name == permission_name,
             )
         )
         granted = {p for p in result.scalars().all() if p is not None}
@@ -62,7 +62,7 @@ async def create_team(
 
 @team_router.get("", response_model=List[TeamWithMembersOut])
 async def list_teams(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
     return await TeamService.get_all_teams(db)
@@ -71,7 +71,7 @@ async def list_teams(
 @team_router.get("/{team_id}", response_model=TeamWithMembersOut)
 async def get_team(
     team_id: UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
     return await TeamService.get_team_by_id(team_id, db)
@@ -112,7 +112,7 @@ async def assign_team_to_project(
 @project_team_router.get("/{project_id}/teams", response_model=List[TeamWithMembersOut])
 async def list_project_teams(
     project_id: UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
     return await TeamService.get_teams_by_project(project_id, db)

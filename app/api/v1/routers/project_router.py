@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import get_current_user, require_permission
+from app.core.auth import get_current_user, require_internal, require_permission
 from app.core.database import get_db
 from app.models.user import User
 from app.schemas.project import ProjectCreate, ProjectOut, ProjectListOut, ProjectUpdate
@@ -18,7 +18,7 @@ from app.services.auth_service import AuthService
 router = APIRouter(
     prefix="/projects",
     tags=["Projects"],
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_internal)],
 )
 
 require_project_creator = require_permission("create_project")
@@ -51,7 +51,7 @@ async def create_project(
 @router.get("", response_model=List[ProjectListOut])
 @router.get("/", response_model=List[ProjectListOut], include_in_schema=False)
 async def list_projects(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
     """Return a lightweight list of all projects."""
@@ -98,7 +98,7 @@ async def get_my_projects(
 @router.get("/{project_id}", response_model=ProjectOut)
 async def get_project(
     project_id: UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
     """Fetch a single project by ID."""

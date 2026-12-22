@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     # Database & Integration
     DATABASE_URL: Optional[str] = None
     GROQ_API_KEY: Optional[str] = None
+    BACKEND_URL: str = "https://faze-soft-ems-backend.vercel.app"
     FRONTEND_URL: str = "http://localhost:5173"
     
     # SMTP / Email Configuration
@@ -54,3 +55,8 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+if settings.DATABASE_URL and (
+    settings.SECRET_KEY == "change-me-in-production" or len(settings.SECRET_KEY) < 32
+):
+    raise RuntimeError("SECRET_KEY must be set to a random value of at least 32 characters.")

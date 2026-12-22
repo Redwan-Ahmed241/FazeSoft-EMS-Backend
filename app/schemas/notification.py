@@ -2,12 +2,15 @@
 app/schemas/notification.py — Pydantic schemas for Notification.
 """
 from datetime import datetime
+from typing import Optional
 from uuid import UUID
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, EmailStr, Field, ConfigDict
 
 
 class NotificationCreate(BaseModel):
-    user_id: UUID
+    # Give one of the two. The server resolves an email to its account.
+    user_id: Optional[UUID] = None
+    user_email: Optional[EmailStr] = None
     title: str = Field(min_length=1)
     message: str = Field(min_length=1)
     type: str = "info"

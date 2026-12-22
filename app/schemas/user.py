@@ -2,7 +2,7 @@
 app/schemas/user.py — Pydantic schemas for User & Auth.
 """
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
 from pydantic import AliasChoices, BaseModel, ConfigDict, EmailStr, Field
 
@@ -19,6 +19,8 @@ class EmployeeCreate(BaseModel):
     password: str = Field(min_length=6, description="Minimum 6 characters")
     full_name: Optional[str] = None
     job_title: Optional[str] = None
+    department: Optional[str] = None
+    employment_status: Optional[str] = None
 
 
 class UserLogin(BaseModel):
@@ -40,6 +42,9 @@ class UserOut(BaseModel):
     job_title: Optional[str] = None
     bio: Optional[str] = None
     avatar: Optional[str] = None
+    skills: Optional[str] = None
+    department: Optional[str] = None
+    employment_status: Optional[str] = None
     is_active: bool
     created_at: datetime
     permissions: list[str] = []
@@ -142,3 +147,17 @@ class AttachPermissionResponse(BaseModel):
     success: bool = True
     message: str = "OK"
     data: RolePermissionItemOut
+
+
+class ProfileUpdate(BaseModel):
+    """Fields a user may change on their own account. Role is not one of them."""
+    full_name: Optional[str] = Field(default=None, max_length=200)
+    phone: Optional[str] = Field(default=None, max_length=50)
+    location: Optional[str] = Field(default=None, max_length=200)
+    job_title: Optional[str] = Field(default=None, max_length=200)
+    bio: Optional[str] = Field(default=None, max_length=2000)
+    skills: Optional[str] = Field(default=None, max_length=2000)
+
+
+class RoleUpdate(BaseModel):
+    role: Literal["admin", "hr", "employee", "candidate"]

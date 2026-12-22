@@ -5,6 +5,7 @@ Supports: PDF, DOCX, JSON
 Uses Groq (Llama 3.3 70B) for intelligent text → structured JSON conversion.
 """
 import json
+import time
 import re
 import logging
 from typing import Optional
@@ -162,6 +163,8 @@ def parse_resume_with_llm(raw_text: str, api_key: str) -> dict:
     client = OpenAI(
         api_key=api_key,
         base_url="https://api.groq.com/openai/v1",
+        timeout=30,
+        max_retries=0,  # the model fallback loop below is the retry
     )
 
     # Models supported on this Groq account/tier: qwen/qwen3.8-27b, openai/gpt-oss-120b, groq/compound, etc.
@@ -173,7 +176,11 @@ def parse_resume_with_llm(raw_text: str, api_key: str) -> dict:
     ]
 
     last_err = None
+    deadline = time.monotonic() + 50  # one budget for all fallbacks, not one each
     for model_name in models_to_try:
+        remaining = deadline - time.monotonic()
+        if remaining < 5:
+            break
         try:
             response = client.chat.completions.create(
                 model=model_name,
@@ -183,6 +190,7 @@ def parse_resume_with_llm(raw_text: str, api_key: str) -> dict:
                 ],
                 temperature=0.1,
                 max_tokens=4096,
+                timeout=min(30, remaining),
             )
             break
         except Exception as e:

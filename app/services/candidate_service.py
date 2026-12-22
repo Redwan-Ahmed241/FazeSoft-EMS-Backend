@@ -6,6 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from app.core.auth import is_staff
 from app.models.candidate import Candidate, CandidateStatus
 from app.models.user import User
 from app.schemas.candidate import CandidateCreate, CandidateUpdate, CandidateStatusUpdate
@@ -14,7 +15,7 @@ from app.schemas.candidate import CandidateCreate, CandidateUpdate, CandidateSta
 class CandidateService:
     @staticmethod
     async def list_candidates(db: AsyncSession, current_user: User) -> List[Candidate]:
-        if current_user.role in ("cto", "hr", "hr_manager", "head_of_operations"):
+        if is_staff(current_user):
             result = await db.execute(
                 select(Candidate).order_by(Candidate.applied_date.desc(), Candidate.id.desc())
             )
@@ -27,7 +28,7 @@ class CandidateService:
 
     @staticmethod
     async def create_candidate(db: AsyncSession, payload: CandidateCreate, current_user: User) -> Candidate:
-        if current_user.role not in ("cto", "hr", "hr_manager", "head_of_operations") and payload.email != current_user.email:
+        if not is_staff(current_user) and payload.email != current_user.email:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied. Candidates can only create their own records.",
@@ -40,6 +41,11 @@ class CandidateService:
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f"Invalid status '{payload.status}'. Must be one of: {[s.value for s in CandidateStatus]}",
             )
+
+        # An applicant cannot set their own pipeline state or score.
+        if not is_staff(current_user):
+            status_enum = CandidateStatus.Applied
+            payload = payload.model_copy(update={"ai_score": 0, "match_reasons": []})
 
         candidate = Candidate(
             name=payload.name,
@@ -72,7 +78,7 @@ class CandidateService:
                 detail=f"Candidate with id={candidate_id} not found.",
             )
 
-        if current_user.role not in ("cto", "hr", "hr_manager", "head_of_operations") and candidate.email != current_user.email:
+        if not is_staff(current_user) and candidate.email != current_user.email:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied. You can only view your own candidate profile.",
@@ -92,13 +98,16 @@ class CandidateService:
                 detail=f"Candidate with id={candidate_id} not found.",
             )
 
-        if current_user.role not in ("cto", "hr", "hr_manager", "head_of_operations") and candidate.email != current_user.email:
+        if not is_staff(current_user) and candidate.email != current_user.email:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied. You can only update your own candidate profile.",
             )
 
         update_data = payload.model_dump(exclude_none=True)
+        if not is_staff(current_user):
+            for field in ("email", "ai_score", "match_reasons"):
+                update_data.pop(field, None)
         for field, value in update_data.items():
             setattr(candidate, field, value)
 
@@ -110,7 +119,7 @@ class CandidateService:
     async def update_candidate_status(
         db: AsyncSession, candidate_id: int, payload: CandidateStatusUpdate, current_user: User
     ) -> Candidate:
-        if current_user.role not in ("cto", "hr", "hr_manager", "head_of_operations"):
+        if not is_staff(current_user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied. Only HR users can update pipeline statuses.",
@@ -139,7 +148,7 @@ class CandidateService:
 
     @staticmethod
     async def delete_candidate(db: AsyncSession, candidate_id: int, current_user: User) -> None:
-        if current_user.role not in ("cto", "hr", "hr_manager", "head_of_operations"):
+        if not is_staff(current_user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied. Only HR users can delete candidates.",

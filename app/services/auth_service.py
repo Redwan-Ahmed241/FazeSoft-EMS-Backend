@@ -1,6 +1,7 @@
 """
 app/services/auth_service.py — Business logic for authentication & user management.
 """
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 from fastapi import HTTPException, status
@@ -19,6 +20,7 @@ from app.schemas.user import (
     CountResponse,
     EmployeeCreate,
     PermissionOut,
+    ProfileUpdate,
     RoleBasicOut,
     RolePermissionItemOut,
     RolePermissionOut,
@@ -33,7 +35,7 @@ from app.schemas.user import (
     UserRolesListResponse,
     UserRoleWithRoleOut,
 )
-from app.core.auth import get_password_hash, verify_password, create_access_token
+from app.core.auth import ADMIN_ROLES, get_password_hash, verify_password, create_access_token
 
 
 async def _resolve_rbac_role(db: AsyncSession, user_id) -> tuple[str, Optional[str], Optional[str], list[str]]:
@@ -132,10 +134,13 @@ class AuthService:
         user = User(
             email=payload.email,
             encrypted_password=get_password_hash(payload.password),
-            raw_user_meta_data={
+raw_user_meta_data={
                 "full_name": payload.full_name,
                 "job_title": payload.job_title,
+                "department": payload.department,
+                "employment_status": payload.employment_status,
             },
+            email_confirmed_at=datetime.now(timezone.utc),  # staff vouch for it
         )
         db.add(user)
         await db.flush()  # runs the INSERT so on_auth_user_created can assign Candidate
@@ -228,7 +233,7 @@ class AuthService:
                     permission_id=rp.perm_id,
                     permission=PermissionOut(
                         id=rp.permission.id,
-                        name=(rp.permission.perm_desc or "").strip(),
+                        name=rp.permission.name or (rp.permission.perm_desc or "").strip(),
                         created_at=rp.permission.created_at,
                     ),
                 )
@@ -312,6 +317,15 @@ class AuthService:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Role is already assigned to this user",
+            )
+
+        # Only an admin may grant an admin-level role (HR with manage_roles must not mint a CTO).
+        if (role.name or "").strip().lower() in ADMIN_ROLES and not (
+            getattr(current_user, "role_names", frozenset()) & ADMIN_ROLES
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only an admin can grant this role.",
             )
 
         await db.execute(delete(UserRole).where(UserRole.user_id == payload.userId))
@@ -401,3 +415,11 @@ class AuthService:
         )
         await db.commit()
         return CountResponse(success=True, message="OK", data=CountData(count=result.rowcount or 0))
+
+    @staticmethod
+    async def update_profile(db: AsyncSession, user: User, payload: ProfileUpdate) -> UserOut:
+        changes = payload.model_dump(exclude_unset=True, exclude_none=True)
+        user.raw_user_meta_data = {**(user.raw_user_meta_data or {}), **changes}
+        await db.commit()
+        await db.refresh(user)
+        return _user_out(user, await _resolve_rbac_role(db, user.id))

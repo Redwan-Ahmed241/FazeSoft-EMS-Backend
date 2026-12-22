@@ -48,3 +48,11 @@ async def create_notification(
 ):
     """Create a notification."""
     return await NotificationService.create_notification(db, payload, current_user)
+
+
+@router.post("/read-all", status_code=status.HTTP_204_NO_CONTENT)
+async def mark_all_notifications_as_read(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await NotificationService.mark_all_as_read(db, current_user)
