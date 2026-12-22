@@ -24,8 +24,9 @@ def engine_options(url: str) -> dict:
     options = {
         "echo": False,
         "connect_args": {
-            "prepared_statement_cache_size": 0,
+            "prepared_statement_cache_size": 0,  # disables SQLAlchemy's own statement cache
             "prepared_statement_name_func": _unique_statement_name,
+            "statement_cache_size": 0,  # disables asyncpg's own cache, used for its internal queries (e.g. JSON codec setup) that bypass the two settings above
             "command_timeout": 15,
         },
     }
