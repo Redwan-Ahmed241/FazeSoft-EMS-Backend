@@ -72,3 +72,47 @@ class RoleUpdate(BaseModel):
 
 class RoleChangeRequest(BaseModel):
     role_name: str
+
+
+class MessageResponse(BaseModel):
+    message: str
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class VerifyOTPRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(
+        min_length=6,
+        max_length=6,
+        pattern=r"^\d{6}$",
+        description="6-digit numeric verification code",
+    )
+
+
+class VerifyOTPResponse(BaseModel):
+    message: str
+    reset_token: str
+    expires_in_minutes: int = 10
+
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    reset_token: str = Field(min_length=1)
+    new_password: str = Field(min_length=6, description="Minimum 6 characters")
+
+
+class DeleteAccountRequest(BaseModel):
+    password: Optional[str] = Field(
+        default=None,
+        description="Required for password-based accounts",
+    )
+    otp: Optional[str] = Field(
+        default=None,
+        min_length=6,
+        max_length=6,
+        pattern=r"^\d{6}$",
+        description="Required for passwordless/OAuth accounts",
+    )

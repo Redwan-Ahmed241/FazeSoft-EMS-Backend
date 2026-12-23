@@ -104,6 +104,92 @@
 - **Request Body:** None
 - **Response (`200 OK` — `UserOut`)**
 
+### `POST /auth/forgot-password`
+- **Auth:** Public
+- **Work:** Generates a cryptographically secure 6-digit OTP (`secrets.randbelow`), stores its bcrypt hash in `public.password_reset_otps` (10-minute expiry, max 5 attempts), invalidates any previous unused `password_reset` OTPs for the user, and sends the code via `EmailService`. Always returns a generic `200 OK` message to prevent email enumeration.
+- **Request Body (`ForgotPasswordRequest`):**
+  ```json
+  {
+    "email": "user@example.com"
+  }
+  ```
+- **Response (`200 OK` — `MessageResponse`):**
+  ```json
+  {
+    "message": "If an account with that email exists, a verification code has been sent."
+  }
+  ```
+- **Errors:** `422` (invalid email).
+
+### `POST /auth/verify-otp`
+- **Auth:** Public
+- **Work:** Verifies the latest unused `password_reset` OTP for the email. Increments `attempts` on mismatch and invalidates the OTP after 5 failed attempts. On success, returns a short-lived (10-minute) signed reset token (`type: "password_reset"`), which is rejected by normal Bearer auth dependencies.
+- **Request Body (`VerifyOTPRequest`):**
+  ```json
+  {
+    "email": "user@example.com",
+    "otp": "123456"
+  }
+  ```
+- **Response (`200 OK` — `VerifyOTPResponse`):**
+  ```json
+  {
+    "message": "OTP verified successfully. You may now reset your password.",
+    "reset_token": "eyJhbGciOiJIUzI1NiIs...",
+    "expires_in_minutes": 10
+  }
+  ```
+- **Errors:** `400` (invalid/expired OTP), `422` (OTP not 6 digits), `429` (max attempts exceeded).
+
+### `POST /auth/reset-password`
+- **Auth:** Public (requires valid single-use `reset_token`)
+- **Work:** Validates `reset_token` signature, `type`, email match, and unused OTP record; hashes and updates `auth.users.encrypted_password` (min 6 chars); marks the OTP and any remaining unused `password_reset` OTPs as used to prevent replay.
+- **Request Body (`ResetPasswordRequest`):**
+  ```json
+  {
+    "email": "user@example.com",
+    "reset_token": "eyJhbGciOiJIUzI1NiIs...",
+    "new_password": "string (min 6 chars, required)"
+  }
+  ```
+- **Response (`200 OK` — `MessageResponse`):**
+  ```json
+  {
+    "message": "Password has been reset successfully."
+  }
+  ```
+- **Errors:** `400` (invalid, expired, mismatched, or already-used token), `404` (user not found/inactive), `422` (validation error).
+
+### `POST /auth/me/delete-otp`
+- **Auth:** Authenticated (`get_current_user`)
+- **Work:** Sends a 6-digit email OTP (`purpose: "account_deletion"`) for confirming self-service account deletion (used by passwordless/OAuth accounts).
+- **Request Body:** None
+- **Response (`200 OK` — `MessageResponse`):**
+  ```json
+  {
+    "message": "A verification code has been sent to your email address to confirm account deletion."
+  }
+  ```
+- **Errors:** `401` (not authenticated).
+
+### `DELETE /auth/me`
+- **Auth:** Authenticated (`get_current_user`)
+- **Work:** Soft-deletes the authenticated user's account (`auth.users.deleted_at = now()`), invalidates all unused OTPs for the user, and sends a final confirmation email via `EmailService`. Password-based accounts must supply `password`; passwordless/OAuth accounts must supply `otp` from `POST /auth/me/delete-otp`. Deleted accounts are blocked from login and token authentication (`is_active == False`).
+- **Request Body (`DeleteAccountRequest`):**
+  ```json
+  {
+    "password": "string | null (required for password-based accounts)",
+    "otp": "123456 | null (required for passwordless/OAuth accounts)"
+  }
+  ```
+- **Response (`200 OK` — `MessageResponse`):**
+  ```json
+  {
+    "message": "Your account has been deleted successfully."
+  }
+  ```
+- **Errors:** `400` (missing confirmation or invalid/expired OTP), `401` (not authenticated or wrong password), `429` (max OTP attempts exceeded).
+
 ### `GET /auth/users` | `GET /users`
 - **Auth:** Authenticated (`get_current_user`)
 - **Work:** Lists all registered users (typically used for team member and task assignment).
