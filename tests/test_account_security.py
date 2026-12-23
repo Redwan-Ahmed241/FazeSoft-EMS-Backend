@@ -1,6 +1,9 @@
 """Password reset, OTP and account deletion rules. Run: python -m unittest discover -s tests"""
 import asyncio
+import importlib
 import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +21,13 @@ from app.core.auth import (  # noqa: E402
     get_password_hash,
     password_fingerprint,
 )
-from app.schemas.user import DeleteAccountRequest, ForgotPasswordRequest, VerifyOTPRequest  # noqa: E402
+from app.schemas.user import (  # noqa: E402
+    DeleteAccountRequest,
+    EmployeeCreate,
+    ForgotPasswordRequest,
+    UserCreate,
+    VerifyOTPRequest,
+)
 from app.services import auth_service  # noqa: E402
 from app.services.auth_service import AuthService, GENERIC_OTP_ERROR  # noqa: E402
 
@@ -40,6 +49,7 @@ def user(password="secret1", **extra):
         hashed_password=hashed,
         is_active=True,
         deleted_at=None,
+        raw_app_meta_data={},
     )
     data.update(extra)
     return SimpleNamespace(**data)
@@ -137,6 +147,94 @@ class Deletion(unittest.TestCase):
         self.assertNotEqual(u.email, "a@example.com")
         self.assertTrue(u.email.endswith("@deleted.invalid"))
         self.assertEqual(send.await_args.kwargs["recipient_email"], "a@example.com")
+
+
+def db_with_admins(*ids):
+    db = AsyncMock()
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = list(ids)
+    db.execute.return_value = result
+    return db
+
+
+class AdminDeletion(unittest.TestCase):
+    def delete(self, db, u):
+        with patch.object(auth_service.EmailService, "send_account_deleted_email", AsyncMock()):
+            run(AuthService.delete_me(db, u, DeleteAccountRequest(password="secret1")))
+
+    def test_the_only_admin_cannot_leave(self):
+        u = user(role_names=frozenset({"cto"}))
+        with self.assertRaises(HTTPException) as caught:
+            self.delete(db_with_admins(u.id), u)
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertIsNone(u.deleted_at)
+
+    def test_an_admin_can_leave_when_another_remains(self):
+        u = user(role_names=frozenset({"cto"}))
+        db = db_with_admins(u.id, "22222222-2222-2222-2222-222222222222")
+        self.delete(db, u)
+        self.assertIsNotNone(u.deleted_at)
+        self.assertIn("FOR UPDATE", str(db.execute.await_args_list[0].args[0]))
+
+    def test_the_old_address_is_kept_for_restoring(self):
+        u = user()
+        self.delete(AsyncMock(), u)
+        self.assertEqual(u.raw_app_meta_data["deleted_email"], "a@example.com")
+
+    def test_password_guesses_are_limited_before_they_are_checked(self):
+        auth_router = importlib.import_module("app.api.v1.routers.auth_router")
+
+        service = AsyncMock()
+        with patch.object(rate_limit, "hit", AsyncMock(side_effect=HTTPException(429))), \
+                patch.object(auth_router.AuthService, "delete_me", service):
+            with self.assertRaises(HTTPException) as caught:
+                run(auth_router.delete_me(DeleteAccountRequest(password="x"), user(), AsyncMock()))
+        self.assertEqual(caught.exception.status_code, 429)
+        service.assert_not_awaited()
+
+
+class CaseVariants(unittest.TestCase):
+    def test_signup_and_staff_creation_reject_a_case_variant(self):
+        for create, payload in (
+            (AuthService.signup, UserCreate(email="A@example.com", password="secret1")),
+            (AuthService.create_employee, EmployeeCreate(email="A@example.com", password="secret1")),
+        ):
+            db = db_returning(user())
+            with self.assertRaises(HTTPException) as caught:
+                run(create(db, payload))
+            self.assertEqual(caught.exception.status_code, 409)
+            self.assertIn("lower(auth.users.email)", str(db.execute.await_args.args[0]))
+
+    def test_reset_lookup_cannot_fail_on_two_matches(self):
+        db = db_returning(None)
+        run(AuthService.forgot_password(db, ForgotPasswordRequest(email="a@example.com"), MagicMock()))
+        sql = str(db.execute.await_args.args[0])
+        self.assertIn("ORDER BY", sql)
+        self.assertIn("LIMIT", sql)
+
+    def test_throttled_request_costs_the_same(self):
+        with patch.object(auth_service, "_issue_otp", AsyncMock(return_value=None)), \
+                patch.object(auth_service, "get_password_hash", return_value="x") as hashing:
+            run(AuthService.forgot_password(db_returning(user()), ForgotPasswordRequest(email="a@example.com"), MagicMock()))
+        hashing.assert_called_once()
+
+
+class LocalServer(unittest.TestCase):
+    def test_rate_limited_routes_work_on_sqlite(self):
+        code = (
+            "import tempfile, pathlib, run_local_test as r\n"
+            "import sys; sys.path.insert(0, 'tests'); from test_security import Client\n"
+            "r.configure_local_app(pathlib.Path(tempfile.mkdtemp()) / 't.db')\n"
+            "c = Client()\n"
+            "body = {'email': 'test@example.com', 'password': 'Password123!'}\n"
+            "assert c.post('/api/auth/login', json=body).status_code == 200\n"
+            "assert c.post('/api/auth/forgot-password', json={'email': body['email']}).status_code == 200\n"
+            "new = {'email': 'new@example.com', 'password': 'secret12'}\n"
+            "assert c.post('/api/auth/signup', json=new).status_code == 201\n"
+        )
+        env = {k: v for k, v in os.environ.items() if k != "DATABASE_URL"}
+        done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
 
 
 class Limits(unittest.TestCase):

@@ -19,8 +19,10 @@ from sqlalchemy.orm import sessionmaker
 PROJECT_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.core import rate_limit
 from app.core.database import get_db
 from app.main import app
+from app.services import verification
 from app.services.email_service import EmailService
 from scripts.setup_local_test_db import (
     DEFAULT_DB_PATH,
@@ -38,6 +40,12 @@ class _AsyncSessionAdapter:
 
     async def execute(self, statement, *args, **kwargs):
         return self._session.execute(statement, *args, **kwargs)
+
+    async def get(self, entity, ident):
+        return self._session.get(entity, ident)
+
+    async def delete(self, instance) -> None:
+        self._session.delete(instance)
 
     def add(self, instance) -> None:
         self._session.add(instance)
@@ -81,6 +89,14 @@ async def _console_dispatch_email(
     return True
 
 
+async def _no_rate_limit(db, key: str, limit: int, window: int) -> None:
+    """The real limiter uses Postgres-only SQL."""
+
+
+async def _console_verification_link(user) -> None:
+    print(f"[LOCAL MOCK EMAIL] verification for {user.email} skipped", flush=True)
+
+
 def configure_local_app(db_path: Path = DEFAULT_DB_PATH, reset: bool = False) -> dict:
     """Initialize SQLite DB, override FastAPI get_db, and patch email dispatch to console."""
     info = setup_local_test_db(db_path=db_path, reset=reset)
@@ -97,6 +113,8 @@ def configure_local_app(db_path: Path = DEFAULT_DB_PATH, reset: bool = False) ->
 
     app.dependency_overrides[get_db] = _override_get_db
     EmailService._dispatch_email = staticmethod(_console_dispatch_email)
+    rate_limit.hit = _no_rate_limit
+    verification.send_link = _console_verification_link
     return info
 
 

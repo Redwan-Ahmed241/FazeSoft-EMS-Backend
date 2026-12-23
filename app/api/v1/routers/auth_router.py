@@ -166,6 +166,8 @@ async def delete_me(
     db: AsyncSession = Depends(get_db),
 ):
     """Soft-delete the currently authenticated user's account after confirmation."""
+    # Keyed on the account: a stolen token must not allow unlimited password guesses.
+    await rate_limit.hit(db, f"delete-me:{current_user.id}", 5, 900)
     return await AuthService.delete_me(db, current_user, payload)
 
 

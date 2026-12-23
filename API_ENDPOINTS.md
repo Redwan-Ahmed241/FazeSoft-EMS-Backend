@@ -73,7 +73,7 @@ Content-Type: application/json
 | `POST` | `/api/auth/login` | ❌ | Login with credentials |
 | `POST` | `/api/auth/create-employee` | ❌ | Create employee login account |
 | `GET` | `/api/auth/me` | ✅ | Get current authenticated user |
-| `DELETE` | `/api/auth/me` | ✅ | Soft-delete current authenticated user (password or OTP confirmation) |
+| `DELETE` | `/api/auth/me` | ✅ | Soft-delete current authenticated user (password or OTP confirmation); 409 for the only admin, 429 after 5 tries in 15 minutes |
 | `POST` | `/api/auth/me/delete-otp` | ✅ | Request email OTP to confirm account deletion (passwordless/OAuth users) |
 | `POST` | `/api/auth/forgot-password` | ❌ | Request a 6-digit email OTP to reset password |
 | `POST` | `/api/auth/verify-otp` | ❌ | Verify password reset OTP and get short-lived reset token |

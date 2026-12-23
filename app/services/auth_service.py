@@ -104,6 +104,33 @@ def _user_out(user: User, role_info: tuple[str, Optional[str], Optional[str], li
     return data
 
 
+def _same_email(email: str):
+    """Match an address whatever its case, so case variants count as one account."""
+    return func.lower(User.email) == email.strip().lower()
+
+
+async def _ensure_another_admin(db: AsyncSession, user_id: UUID) -> None:
+    """Refuse to remove the only active admin. Locks admin rows so two cannot leave at once."""
+    result = await db.execute(
+        select(User.id)
+        .join(UserRole, UserRole.user_id == User.id)
+        .join(Role, Role.id == UserRole.role_id)
+        .where(
+            func.lower(Role.name).in_(ADMIN_ROLES),
+            User.deleted_at.is_(None),
+            User.banned_until.is_(None),
+        )
+        .order_by(User.id)
+        .with_for_update(of=User)
+    )
+    if not any(str(admin_id) != str(user_id) for admin_id in result.scalars().all()):
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You are the only admin. Give another account an admin role before deleting this one.",
+        )
+
+
 async def _issue_otp(
     db: AsyncSession, user: User, purpose: str
 ) -> Optional[tuple[str, UUID]]:
@@ -246,7 +273,7 @@ async def _verify_latest_otp(
 class AuthService:
     @staticmethod
     async def signup(db: AsyncSession, payload: UserCreate) -> Token:
-        result = await db.execute(select(User).where(User.email == payload.email))
+        result = await db.execute(select(User).where(_same_email(payload.email)).limit(1))
         existing = result.scalar_one_or_none()
 
         if existing:
@@ -296,7 +323,7 @@ class AuthService:
 
     @staticmethod
     async def create_employee(db: AsyncSession, payload: EmployeeCreate) -> UserOut:
-        result = await db.execute(select(User).where(User.email == payload.email))
+        result = await db.execute(select(User).where(_same_email(payload.email)).limit(1))
         existing = result.scalar_one_or_none()
 
         if existing:
@@ -497,11 +524,15 @@ class AuthService:
         )
         normalized_email = payload.email.strip().lower()
         result = await db.execute(
-            select(User).where(
+            select(User)
+            .where(
                 func.lower(User.email) == normalized_email,
                 User.deleted_at.is_(None),
                 User.banned_until.is_(None),
             )
+            # Older data may hold case variants: the address as typed wins, then the oldest.
+            .order_by((User.email == payload.email.strip()).desc(), User.created_at)
+            .limit(1)
         )
         user = result.scalar_one_or_none()
         if not user:
@@ -510,6 +541,7 @@ class AuthService:
 
         issued = await _issue_otp(db, user, OTP_PURPOSE_PASSWORD_RESET)
         if issued is None:
+            get_password_hash("000000")  # a throttled request must not answer faster
             return generic_response
         otp, otp_id = issued
         background_tasks.add_task(
@@ -706,9 +738,17 @@ class AuthService:
                     detail="Invalid or expired OTP.",
                 )
 
+        if getattr(current_user, "role_names", frozenset()) & ADMIN_ROLES:
+            await _ensure_another_admin(db, current_user.id)
+
         original_email = current_user.email
         original_name = current_user.full_name or "Team Member"
         current_user.deleted_at = datetime.now(timezone.utc)
+        # Keep the old address where only the server can write, so an admin can restore the account.
+        current_user.raw_app_meta_data = {
+            **(current_user.raw_app_meta_data or {}),
+            "deleted_email": original_email,
+        }
         # Free the address so the person can register again later.
         current_user.email = f"deleted-{current_user.id}@{DELETED_EMAIL_DOMAIN}"
         await db.execute(
