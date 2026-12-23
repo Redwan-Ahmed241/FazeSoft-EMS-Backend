@@ -188,7 +188,12 @@ class TaskService:
         team_id: Optional[UUID] = None,
     ) -> List[TaskOut]:
         """Fetch all tasks for a project (optionally filtered by team_id) ordered by created_at descending."""
-        project = await ProjectService.ensure_project_related(project_id, current_user, db)
+        project = await db.get(Project, project_id)
+        if not project:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Project with id={project_id} not found.",
+            )
 
         stmt = select(Task).where(Task.project_id == project_id)
         if team_id is not None:
@@ -198,8 +203,9 @@ class TaskService:
 
     @staticmethod
     async def get_tasks_for_user(user_id: UUID, db: AsyncSession) -> List[TaskOut]:
+        assigned_task_ids = select(TaskAssignee.task_id).where(TaskAssignee.user_id == user_id)
         result = await db.execute(
-            select(Task).where(Task.assigned_to == user_id).order_by(Task.created_at.desc())
+            select(Task).where(Task.task_id.in_(assigned_task_ids)).order_by(Task.created_at.desc())
         )
         return [TaskOut.model_validate(t) for t in result.scalars().all()]
 
@@ -213,7 +219,10 @@ class TaskService:
             teammates = select(User.id).where(
                 func.lower(department) == (user.department or "General").lower()
             )
-            query = query.where(or_(Task.assigned_to == user.id, Task.assigned_to.in_(teammates)))
+            assigned_task_ids = select(TaskAssignee.task_id).where(
+                or_(TaskAssignee.user_id == user.id, TaskAssignee.user_id.in_(teammates))
+            )
+            query = query.where(Task.task_id.in_(assigned_task_ids))
         result = await db.execute(query)
         return [TaskOut.model_validate(t) for t in result.scalars().all()]
 
@@ -224,7 +233,12 @@ class TaskService:
         db: AsyncSession,
     ) -> TaskOut:
         """Fetch a single task by ID within a project."""
-        project = await ProjectService.ensure_project_related(project_id, current_user, db)
+        project = await db.get(Project, project_id)
+        if not project:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Project with id={project_id} not found.",
+            )
 
         result = await db.execute(
             select(Task).where(
