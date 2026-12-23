@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.core.auth import is_staff
+from app.core.pagination import Page
 from app.models.candidate import Candidate, CandidateStatus
 from app.models.user import User
 from app.schemas.candidate import CandidateCreate, CandidateUpdate, CandidateStatusUpdate
@@ -14,15 +15,19 @@ from app.schemas.candidate import CandidateCreate, CandidateUpdate, CandidateSta
 
 class CandidateService:
     @staticmethod
-    async def list_candidates(db: AsyncSession, current_user: User) -> List[Candidate]:
+    async def list_candidates(db: AsyncSession, current_user: User, page: Page = Page()) -> List[Candidate]:
         if is_staff(current_user):
             result = await db.execute(
-                select(Candidate).order_by(Candidate.applied_date.desc(), Candidate.id.desc())
+                page.apply(select(Candidate).order_by(Candidate.applied_date.desc(), Candidate.id.desc()))
             )
             return list(result.scalars().all())
         else:
             result = await db.execute(
-                select(Candidate).where(Candidate.email == current_user.email)
+                page.apply(
+                    select(Candidate)
+                    .where(Candidate.email == current_user.email)
+                    .order_by(Candidate.applied_date.desc(), Candidate.id.desc())
+                )
             )
             return list(result.scalars().all())
 

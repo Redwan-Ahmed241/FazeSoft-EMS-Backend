@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.core.auth import is_staff
+from app.core.pagination import Page
 from app.models.interview import Interview
 from app.models.user import User
 from app.schemas.interview import InterviewCreate
@@ -14,15 +15,20 @@ from app.schemas.interview import InterviewCreate
 
 class InterviewService:
     @staticmethod
-    async def list_interviews(db: AsyncSession, current_user: User) -> List[Interview]:
+    async def list_interviews(db: AsyncSession, current_user: User, page: Page = Page()) -> List[Interview]:
+        # Newest first, so the page limit keeps the latest interviews rather than the oldest.
         if is_staff(current_user):
-            result = await db.execute(select(Interview).order_by(Interview.date.asc()))
+            result = await db.execute(
+                page.apply(select(Interview).order_by(Interview.date.desc(), Interview.id.desc()))
+            )
             return list(result.scalars().all())
         else:
             result = await db.execute(
-                select(Interview)
-                .where(Interview.candidate_email == current_user.email)
-                .order_by(Interview.date.asc())
+                page.apply(
+                    select(Interview)
+                    .where(Interview.candidate_email == current_user.email)
+                    .order_by(Interview.date.desc(), Interview.id.desc())
+                )
             )
             return list(result.scalars().all())
 

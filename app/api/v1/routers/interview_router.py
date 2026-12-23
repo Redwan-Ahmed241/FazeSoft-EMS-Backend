@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.auth import get_current_user, require_verified
+from app.core.pagination import Page, page_params
 from app.models.user import User
 from app.schemas.interview import InterviewCreate, InterviewOut
 from app.services.interview_service import InterviewService
@@ -22,10 +23,11 @@ router = APIRouter(
 @router.get("/", response_model=List[InterviewOut], include_in_schema=False)
 async def list_interviews(
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    page: Page = Depends(page_params),
 ):
-    """List interviews."""
-    return await InterviewService.list_interviews(db, current_user)
+    """List interviews, newest first."""
+    return await InterviewService.list_interviews(db, current_user, page)
 
 
 @router.post("", response_model=InterviewOut, status_code=status.HTTP_201_CREATED)

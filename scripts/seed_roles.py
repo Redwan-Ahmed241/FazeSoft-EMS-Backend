@@ -10,7 +10,7 @@ import asyncio
 import os
 import sys
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -18,7 +18,6 @@ from app.core.database import AsyncSessionLocal
 from app.models.role_permission import Permission, Role, RolePermission
 
 PERMISSIONS = [
-    "manage_role",
     "view_roles",
     "manage_roles",
     "create_client",
@@ -42,7 +41,7 @@ ROLES = {
     "HR_Manager": {
         "role_desc": "HR Manager",
         "description": "Manages recruitment, employees, and role assignments",
-        "perms": ["manage_role", "view_roles", "manage_roles", "assign_task", "update_task"],
+        "perms": ["view_roles", "manage_roles", "assign_task", "update_task"],
     },
     "HR": {
         "role_desc": "HR",
@@ -86,17 +85,22 @@ async def seed_roles():
     async with AsyncSessionLocal() as db:
         perm_map = {}
         for perm_name in PERMISSIONS:
-            res = await db.execute(select(Permission).where(Permission.perm_desc == perm_name))
-            perm = res.scalar_one_or_none()
+            res = await db.execute(
+                select(Permission).where(
+                    (Permission.name == perm_name)
+                    | (func.trim(Permission.perm_desc) == perm_name)
+                )
+            )
+            perm = res.scalars().first()
             if not perm:
-                perm = Permission(perm_desc=perm_name)
+                perm = Permission(name=perm_name, perm_desc=perm_name)
                 db.add(perm)
                 await db.flush()
             perm_map[perm_name] = perm
 
         for role_name, cfg in ROLES.items():
-            res = await db.execute(select(Role).where(Role.name == role_name))
-            role = res.scalar_one_or_none()
+            res = await db.execute(select(Role).where(func.lower(Role.name) == role_name.lower()))
+            role = res.scalars().first()  # case-insensitive: prod has "Senior_Frontend", we say "senior_frontend"
             if not role:
                 role = Role(
                     name=role_name,

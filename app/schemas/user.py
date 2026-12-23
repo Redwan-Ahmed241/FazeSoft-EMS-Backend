@@ -4,7 +4,7 @@ app/schemas/user.py — Pydantic schemas for User & Auth.
 from datetime import datetime
 from typing import List, Literal, Optional
 from uuid import UUID
-from pydantic import AliasChoices, BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 class UserCreate(BaseModel):
@@ -76,18 +76,6 @@ class RoleWithPermissionsOut(BaseModel):
     role_permissions: List[RolePermissionOut] = []
 
 
-class RolesListResponse(BaseModel):
-    success: bool = True
-    message: str = "OK"
-    data: List[RoleWithPermissionsOut]
-
-
-class RoleSingleResponse(BaseModel):
-    success: bool = True
-    message: str = "OK"
-    data: RoleWithPermissionsOut
-
-
 class RoleBasicOut(BaseModel):
     id: UUID
     name: str
@@ -106,47 +94,23 @@ class UserRoleWithRoleOut(UserRoleOut):
     role: RoleBasicOut
 
 
-class UserRolesListResponse(BaseModel):
-    success: bool = True
-    message: str = "OK"
-    data: List[UserRoleWithRoleOut]
-
-
 class AssignRoleRequest(BaseModel):
-    userId: UUID = Field(validation_alias=AliasChoices("userId", "user_id"))
-    roleId: UUID = Field(validation_alias=AliasChoices("roleId", "role_id"))
-
-
-class AssignRoleResponse(BaseModel):
-    success: bool = True
-    message: str = "OK"
-    data: UserRoleOut
+    user_id: UUID
+    role_id: UUID
 
 
 class CountData(BaseModel):
     count: int
 
 
-class CountResponse(BaseModel):
-    success: bool = True
-    message: str = "OK"
-    data: CountData
-
-
 class AttachPermissionRequest(BaseModel):
-    permissionId: UUID = Field(validation_alias=AliasChoices("permissionId", "permission_id"))
+    permission_id: UUID
 
 
 class RolePermissionItemOut(BaseModel):
     id: UUID
     role_id: UUID
     permission_id: UUID
-
-
-class AttachPermissionResponse(BaseModel):
-    success: bool = True
-    message: str = "OK"
-    data: RolePermissionItemOut
 
 
 class ProfileUpdate(BaseModel):

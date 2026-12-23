@@ -125,7 +125,7 @@ class CandidateIsLimited(Base):
 
     def test_cannot_read_internal_data(self):
         self.login("Candidate")
-        for path in ("/api/v1/auth/users", "/api/v1/clients", "/api/v1/projects",
+        for path in ("/api/v1/users", "/api/v1/clients", "/api/v1/projects",
                      "/api/v1/teams", f"/api/v1/projects/{uuid.uuid4()}/tasks"):
             with self.subTest(path=path):
                 self.assertEqual(self.client.get(path).status_code, 403)
@@ -137,27 +137,24 @@ class CandidateIsLimited(Base):
         self.db.add.assert_not_called()
 
     def test_employee_cannot_change_roles(self):
-        self.login("Junior_Frontend")  # holds no 'change_role' permission
-        url = f"/api/v1/users/{uuid.uuid4()}/role"
-        self.assertEqual(self.client.patch(url, json={"role_name": "CTO"}).status_code, 403)
+        self.login("Junior_Frontend")  # holds no 'manage_roles' permission
+        body = {"user_id": str(uuid.uuid4()), "role_id": str(uuid.uuid4())}
+        self.assertEqual(self.client.post("/api/v1/roles/assign", json=body).status_code, 403)
         self.db.commit.assert_not_awaited()
 
     def test_hr_cannot_hand_out_an_admin_role(self):
-        from unittest.mock import patch
         from fastapi import HTTPException
+        from app.schemas.user import AssignRoleRequest
         from app.services import auth_service
 
         target = MagicMock(id=uuid.uuid4())
-        found_user, found_role = MagicMock(), MagicMock()
-        found_user.scalar_one_or_none.return_value = target
-        found_role.scalars.return_value.first.return_value = MagicMock(name="x", id=uuid.uuid4())
-        found_role.scalars.return_value.first.return_value.name = "CTO"
-        self.db.execute.side_effect = [found_user, found_role]
+        cto_role = MagicMock(id=uuid.uuid4())
+        cto_role.name = "CTO"
+        self.db.get.side_effect = [target, cto_role]  # User lookup, then Role lookup
         hr = account("HR_Manager")
-        with patch.object(auth_service, "_resolve_rbac_role",
-                          AsyncMock(return_value=("Intern", "Intern", "Intern", []))):
-            with self.assertRaises(HTTPException) as caught:
-                asyncio.run(auth_service.AuthService.change_user_role(uuid.uuid4(), "CTO", hr, self.db))
+        payload = AssignRoleRequest(user_id=target.id, role_id=cto_role.id)
+        with self.assertRaises(HTTPException) as caught:
+            asyncio.run(auth_service.AuthService.assign_role(payload, hr, self.db))
         self.assertEqual(caught.exception.status_code, 403)
         self.db.commit.assert_not_awaited()
 
@@ -205,7 +202,7 @@ class NoNPlusOne(Base):
         self.db.execute.side_effect = [found_users, found_roles, found_perms]
         self.login("HR")
 
-        reply = self.client.get("/api/v1/auth/users")
+        reply = self.client.get("/api/v1/users")
         self.assertEqual(reply.status_code, 200, reply.text)
         self.assertEqual(len(reply.json()), 5)
         self.assertEqual(self.db.execute.await_count, 3)  # users, roles, permissions: not 1 + 5N

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user, is_staff, require_staff
 from app.core.database import get_db
+from app.core.pagination import Page, page_params
 from app.models.user import User
 from app.schemas.portal import (
     ApplicationCreate,
@@ -60,10 +61,12 @@ async def delete_job(
 
 @applications_router.get("", response_model=List[ApplicationOut])
 async def list_applications(
-    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    page: Page = Depends(page_params),
 ):
     """Staff see all; everyone else sees only their own."""
-    return await PortalService.list_applications(db, None if is_staff(user) else user.id)
+    return await PortalService.list_applications(db, None if is_staff(user) else user.id, page)
 
 
 @applications_router.post("", status_code=status.HTTP_204_NO_CONTENT)

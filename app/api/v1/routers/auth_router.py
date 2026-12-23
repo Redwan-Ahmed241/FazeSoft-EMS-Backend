@@ -11,22 +11,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import rate_limit
 from app.core.auth import get_current_user, require_admin, require_internal, require_permission, require_staff
 from app.core.database import get_db
+from app.core.pagination import Page, page_params
 from app.models.user import User
 from app.schemas.user import (
     AssignRoleRequest,
-    AssignRoleResponse,
     AttachPermissionRequest,
-    AttachPermissionResponse,
-    CountResponse,
+    CountData,
     EmployeeCreate,
     ProfileUpdate,
-    RoleSingleResponse,
-    RolesListResponse,
+    RolePermissionItemOut,
+    RoleWithPermissionsOut,
     Token,
     UserCreate,
     UserLogin,
     UserOut,
-    UserRolesListResponse,
+    UserRoleOut,
+    UserRoleWithRoleOut,
 )
 from app.services import verification
 from app.services.auth_service import AuthService
@@ -67,10 +67,10 @@ async def login(
 @router.post("/auth/create-employee", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 async def create_employee(
     payload: EmployeeCreate,
-    current_user: User = Depends(require_permission("manage_role")),
+    current_user: User = Depends(require_permission("manage_roles")),
     db: AsyncSession = Depends(get_db),
 ):
-    """Create an employee login account. Protected: requires 'manage_role' permission."""
+    """Create an employee login account. Protected: requires 'manage_roles' permission."""
     return await AuthService.create_employee(db, payload)
 
 
@@ -87,9 +87,10 @@ async def get_me(
 async def list_users(
     current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
+    page: Page = Depends(page_params),
 ):
     """List all registered users (for team member assignment)."""
-    return await AuthService.get_all_users(db)
+    return await AuthService.get_all_users(db, page)
 
 
 @router.put("/auth/me", response_model=UserOut)
@@ -101,7 +102,7 @@ async def update_me(
     return await AuthService.update_profile(db, current_user, payload)
 
 
-@router.get("/roles", response_model=RolesListResponse)
+@router.get("/roles", response_model=List[RoleWithPermissionsOut])
 async def list_roles(
     current_user: User = Depends(require_permission("view_roles")),
     db: AsyncSession = Depends(get_db),
@@ -111,7 +112,7 @@ async def list_roles(
     return await AuthService.get_all_roles(db)
 
 
-@router.get("/roles/user/{user_id}", response_model=UserRolesListResponse)
+@router.get("/roles/user/{user_id}", response_model=List[UserRoleWithRoleOut])
 async def get_user_roles(
     user_id: UUID,
     current_user: User = Depends(require_permission("view_roles")),
@@ -122,7 +123,7 @@ async def get_user_roles(
     return await AuthService.get_user_roles(user_id, db)
 
 
-@router.post("/roles/assign", response_model=AssignRoleResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/roles/assign", response_model=UserRoleOut, status_code=status.HTTP_201_CREATED)
 async def assign_role_to_user(
     payload: AssignRoleRequest,
     current_user: User = Depends(require_permission("manage_roles")),
@@ -132,7 +133,7 @@ async def assign_role_to_user(
     return await AuthService.assign_role(payload, current_user, db)
 
 
-@router.delete("/roles/revoke", response_model=CountResponse)
+@router.delete("/roles/revoke", response_model=CountData)
 async def revoke_role_from_user(
     payload: AssignRoleRequest,
     current_user: User = Depends(require_permission("manage_roles")),
@@ -143,7 +144,7 @@ async def revoke_role_from_user(
     return await AuthService.revoke_role(payload, db)
 
 
-@router.get("/roles/{role_id}", response_model=RoleSingleResponse)
+@router.get("/roles/{role_id}", response_model=RoleWithPermissionsOut)
 async def get_role_by_id(
     role_id: UUID,
     current_user: User = Depends(require_permission("view_roles")),
@@ -156,7 +157,7 @@ async def get_role_by_id(
 
 @router.post(
     "/roles/{role_id}/permissions",
-    response_model=AttachPermissionResponse,
+    response_model=RolePermissionItemOut,
     status_code=status.HTTP_201_CREATED,
 )
 async def attach_permission_to_role(
@@ -170,7 +171,7 @@ async def attach_permission_to_role(
     return await AuthService.attach_permission(role_id, payload, db)
 
 
-@router.delete("/roles/{role_id}/permissions/{permission_id}", response_model=CountResponse)
+@router.delete("/roles/{role_id}/permissions/{permission_id}", response_model=CountData)
 async def detach_permission_from_role(
     role_id: UUID,
     permission_id: UUID,

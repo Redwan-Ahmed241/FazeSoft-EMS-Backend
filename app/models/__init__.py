@@ -14,6 +14,7 @@ from app.models.role_permission import Role, Permission, RolePermission, UserRol
 from app.models.team import Team, TeamMember, TeamMemberRole, ProjectTeam
 from app.models.task import Task, TaskAssignee, TaskStatus, TaskPriority
 from app.models.submission import TaskSubmission
+from app.models.portal import Job, PortalCandidate, JobApplication
 
 __all__ = [
     "Base",
@@ -40,5 +41,8 @@ __all__ = [
     "TaskStatus",
     "TaskPriority",
     "TaskSubmission",
+    "Job",
+    "PortalCandidate",
+    "JobApplication",
 ]
 

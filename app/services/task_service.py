@@ -7,6 +7,7 @@ from fastapi import BackgroundTasks, HTTPException, status
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.pagination import Page
 from app.models.notification import Notification
 from app.models.project import Project
 from app.models.task import Task, TaskAssignee, TaskPriority, TaskStatus
@@ -186,6 +187,7 @@ class TaskService:
         project_id: UUID,
         db: AsyncSession,
         team_id: Optional[UUID] = None,
+        page: Page = Page(),
     ) -> List[TaskOut]:
         """Fetch all tasks for a project (optionally filtered by team_id) ordered by created_at descending."""
         project = await db.get(Project, project_id)
@@ -198,20 +200,26 @@ class TaskService:
         stmt = select(Task).where(Task.project_id == project_id)
         if team_id is not None:
             stmt = stmt.where(Task.team_id == team_id)
-        result = await db.execute(stmt.order_by(Task.created_at.desc()))
+        result = await db.execute(page.apply(stmt.order_by(Task.created_at.desc(), Task.task_id)))
         return [TaskOut.model_validate(t) for t in result.scalars().all()]
 
     @staticmethod
-    async def get_tasks_for_user(user_id: UUID, db: AsyncSession) -> List[TaskOut]:
+    async def get_tasks_for_user(user_id: UUID, db: AsyncSession, page: Page = Page()) -> List[TaskOut]:
         assigned_task_ids = select(TaskAssignee.task_id).where(TaskAssignee.user_id == user_id)
         result = await db.execute(
-            select(Task).where(Task.task_id.in_(assigned_task_ids)).order_by(Task.created_at.desc())
+            page.apply(
+                select(Task)
+                .where(Task.task_id.in_(assigned_task_ids))
+                .order_by(Task.created_at.desc(), Task.task_id)
+            )
         )
         return [TaskOut.model_validate(t) for t in result.scalars().all()]
 
     @staticmethod
-    async def get_team_tasks(user: User, everyone: bool, db: AsyncSession) -> List[TaskOut]:
-        query = select(Task).order_by(Task.created_at.desc())
+    async def get_team_tasks(
+        user: User, everyone: bool, db: AsyncSession, page: Page = Page()
+    ) -> List[TaskOut]:
+        query = select(Task).order_by(Task.created_at.desc(), Task.task_id)
         if not everyone:
             department = func.coalesce(
                 func.nullif(User.raw_user_meta_data["department"].astext, ""), "General"
@@ -223,7 +231,7 @@ class TaskService:
                 or_(TaskAssignee.user_id == user.id, TaskAssignee.user_id.in_(teammates))
             )
             query = query.where(Task.task_id.in_(assigned_task_ids))
-        result = await db.execute(query)
+        result = await db.execute(page.apply(query))
         return [TaskOut.model_validate(t) for t in result.scalars().all()]
 
     @staticmethod
@@ -306,6 +314,7 @@ class TaskService:
             )
 
         for field, value in update_data.items():
+            # team_id is the only nullable column (null = unassign the team); the rest are NOT NULL, so null is skipped.
             if value is None and field != "team_id":
                 continue
             setattr(task, field, value)

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.auth import get_current_user, require_verified
+from app.core.pagination import Page, page_params
 from app.models.user import User
 from app.schemas.candidate import CandidateCreate, CandidateUpdate, CandidateStatusUpdate, CandidateOut
 from app.services.candidate_service import CandidateService
@@ -22,10 +23,11 @@ router = APIRouter(
 @router.get("/", response_model=List[CandidateOut], include_in_schema=False)
 async def list_candidates(
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    page: Page = Depends(page_params),
 ):
     """Return candidates. HR gets all. Candidates get only their own record."""
-    return await CandidateService.list_candidates(db, current_user)
+    return await CandidateService.list_candidates(db, current_user, page)
 
 
 @router.post("", response_model=CandidateOut, status_code=status.HTTP_201_CREATED)

@@ -13,29 +13,24 @@ from app.models.user import User
 from app.models.role_permission import Role, UserRole, Permission, RolePermission
 from app.schemas.user import (
     AssignRoleRequest,
-    AssignRoleResponse,
     AttachPermissionRequest,
-    AttachPermissionResponse,
     CountData,
-    CountResponse,
     EmployeeCreate,
     PermissionOut,
     ProfileUpdate,
     RoleBasicOut,
     RolePermissionItemOut,
     RolePermissionOut,
-    RoleSingleResponse,
-    RolesListResponse,
     RoleWithPermissionsOut,
     Token,
     UserCreate,
     UserLogin,
     UserOut,
     UserRoleOut,
-    UserRolesListResponse,
     UserRoleWithRoleOut,
 )
 from app.core.auth import ADMIN_ROLES, get_password_hash, verify_password, create_access_token
+from app.core.pagination import Page
 
 
 async def _resolve_rbac_role(db: AsyncSession, user_id) -> tuple[str, Optional[str], Optional[str], list[str]]:
@@ -148,7 +143,7 @@ raw_user_meta_data={
         # on_auth_user_created assigns Candidate to every new auth.users row.
         # Overwrite it with Intern, the role this endpoint actually grants.
         # raw_app_meta_data.role is kept in sync by the on_user_role_changed
-        # DB trigger (scripts/setup_role_sync_trigger.py) — nothing here writes it.
+        # DB trigger (alembic/versions/0012_legacy_script_objects.py) — nothing here writes it.
         intern_role_result = await db.execute(
             select(Role).where((Role.name == "Intern") | (Role.role_desc == "Intern"))
         )
@@ -168,11 +163,13 @@ raw_user_meta_data={
         return _user_out(user, role)
 
     @staticmethod
-    async def get_all_users(db: AsyncSession) -> list[UserOut]:
+    async def get_all_users(db: AsyncSession, page: Page = Page()) -> list[UserOut]:
         result = await db.execute(
-            select(User)
-            .where(User.deleted_at.is_(None), User.banned_until.is_(None))
-            .order_by(User.created_at.desc())
+            page.apply(
+                select(User)
+                .where(User.deleted_at.is_(None), User.banned_until.is_(None))
+                .order_by(User.created_at.desc(), User.id)
+            )
         )
         users = result.scalars().all()
         if not users:
@@ -243,18 +240,17 @@ raw_user_meta_data={
         )
 
     @staticmethod
-    async def get_all_roles(db: AsyncSession) -> RolesListResponse:
+    async def get_all_roles(db: AsyncSession) -> list[RoleWithPermissionsOut]:
         """List all roles with their assigned permissions."""
         result = await db.execute(
             select(Role)
             .options(selectinload(Role.role_permissions).selectinload(RolePermission.permission))
             .order_by(Role.created_at.asc())
         )
-        roles_out = [AuthService._serialize_role(role) for role in result.scalars().all()]
-        return RolesListResponse(success=True, message="OK", data=roles_out)
+        return [AuthService._serialize_role(role) for role in result.scalars().all()]
 
     @staticmethod
-    async def get_role_by_id(role_id: UUID, db: AsyncSession) -> RoleSingleResponse:
+    async def get_role_by_id(role_id: UUID, db: AsyncSession) -> RoleWithPermissionsOut:
         """Fetch a single role by ID with its permissions."""
         result = await db.execute(
             select(Role)
@@ -264,10 +260,10 @@ raw_user_meta_data={
         role = result.scalar_one_or_none()
         if not role:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found.")
-        return RoleSingleResponse(success=True, message="OK", data=AuthService._serialize_role(role))
+        return AuthService._serialize_role(role)
 
     @staticmethod
-    async def get_user_roles(user_id: UUID, db: AsyncSession) -> UserRolesListResponse:
+    async def get_user_roles(user_id: UUID, db: AsyncSession) -> list[UserRoleWithRoleOut]:
         """List all roles assigned to a specific user."""
         result = await db.execute(
             select(UserRole)
@@ -275,7 +271,7 @@ raw_user_meta_data={
             .where(UserRole.user_id == user_id)
             .order_by(UserRole.created_at.asc())
         )
-        items = [
+        return [
             UserRoleWithRoleOut(
                 id=ur.id,
                 user_id=ur.user_id,
@@ -291,26 +287,25 @@ raw_user_meta_data={
             for ur in result.scalars().all()
             if ur.role is not None
         ]
-        return UserRolesListResponse(success=True, message="OK", data=items)
 
     @staticmethod
     async def assign_role(
         payload: AssignRoleRequest,
         current_user: User,
         db: AsyncSession,
-    ) -> AssignRoleResponse:
+    ) -> UserRoleOut:
         """Assign a single role to a user, replacing any existing role."""
-        target_user = await db.get(User, payload.userId)
+        target_user = await db.get(User, payload.user_id)
         if not target_user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
-        role = await db.get(Role, payload.roleId)
+        role = await db.get(Role, payload.role_id)
         if not role:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found.")
 
         existing = await db.execute(
             select(UserRole).where(
-                UserRole.user_id == payload.userId,
-                UserRole.role_id == payload.roleId,
+                UserRole.user_id == payload.user_id,
+                UserRole.role_id == payload.role_id,
             )
         )
         if existing.scalar_one_or_none():
@@ -328,11 +323,11 @@ raw_user_meta_data={
                 detail="Only an admin can grant this role.",
             )
 
-        await db.execute(delete(UserRole).where(UserRole.user_id == payload.userId))
+        await db.execute(delete(UserRole).where(UserRole.user_id == payload.user_id))
 
         ur = UserRole(
-            user_id=payload.userId,
-            role_id=payload.roleId,
+            user_id=payload.user_id,
+            role_id=payload.role_id,
             assigned_by=current_user.id,
         )
         db.add(ur)
@@ -342,46 +337,42 @@ raw_user_meta_data={
 
         await db.commit()
         await db.refresh(ur)
-        return AssignRoleResponse(
-            success=True,
-            message="OK",
-            data=UserRoleOut(
-                id=ur.id,
-                user_id=ur.user_id,
-                role_id=ur.role_id,
-                assigned_by=ur.assigned_by,
-                created_at=ur.created_at,
-            ),
+        return UserRoleOut(
+            id=ur.id,
+            user_id=ur.user_id,
+            role_id=ur.role_id,
+            assigned_by=ur.assigned_by,
+            created_at=ur.created_at,
         )
 
     @staticmethod
-    async def revoke_role(payload: AssignRoleRequest, db: AsyncSession) -> CountResponse:
+    async def revoke_role(payload: AssignRoleRequest, db: AsyncSession) -> CountData:
         """Revoke a role from a user."""
         result = await db.execute(
             delete(UserRole).where(
-                UserRole.user_id == payload.userId,
-                UserRole.role_id == payload.roleId,
+                UserRole.user_id == payload.user_id,
+                UserRole.role_id == payload.role_id,
             )
         )
         await db.commit()
-        return CountResponse(success=True, message="OK", data=CountData(count=result.rowcount or 0))
+        return CountData(count=result.rowcount or 0)
 
     @staticmethod
     async def attach_permission(
         role_id: UUID,
         payload: AttachPermissionRequest,
         db: AsyncSession,
-    ) -> AttachPermissionResponse:
+    ) -> RolePermissionItemOut:
         """Attach a permission to a role."""
         if not await db.get(Role, role_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found.")
-        if not await db.get(Permission, payload.permissionId):
+        if not await db.get(Permission, payload.permission_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Permission not found.")
 
         existing = await db.execute(
             select(RolePermission).where(
                 RolePermission.role_id == role_id,
-                RolePermission.perm_id == payload.permissionId,
+                RolePermission.perm_id == payload.permission_id,
             )
         )
         if existing.scalar_one_or_none():
@@ -390,22 +381,18 @@ raw_user_meta_data={
                 detail="Permission is already assigned to this role",
             )
 
-        rp = RolePermission(role_id=role_id, perm_id=payload.permissionId)
+        rp = RolePermission(role_id=role_id, perm_id=payload.permission_id)
         db.add(rp)
         await db.commit()
         await db.refresh(rp)
-        return AttachPermissionResponse(
-            success=True,
-            message="OK",
-            data=RolePermissionItemOut(id=rp.id, role_id=rp.role_id, permission_id=rp.perm_id),
-        )
+        return RolePermissionItemOut(id=rp.id, role_id=rp.role_id, permission_id=rp.perm_id)
 
     @staticmethod
     async def detach_permission(
         role_id: UUID,
         permission_id: UUID,
         db: AsyncSession,
-    ) -> CountResponse:
+    ) -> CountData:
         """Detach a permission from a role."""
         result = await db.execute(
             delete(RolePermission).where(
@@ -414,7 +401,7 @@ raw_user_meta_data={
             )
         )
         await db.commit()
-        return CountResponse(success=True, message="OK", data=CountData(count=result.rowcount or 0))
+        return CountData(count=result.rowcount or 0)
 
     @staticmethod
     async def update_profile(db: AsyncSession, user: User, payload: ProfileUpdate) -> UserOut:

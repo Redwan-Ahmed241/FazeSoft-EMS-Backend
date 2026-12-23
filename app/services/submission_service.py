@@ -5,11 +5,11 @@ from typing import List
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import has_permission, is_staff
 from app.models.notification import Notification
-from app.models.role_permission import Permission, Role, RolePermission, UserRole
 from app.models.submission import TaskSubmission
 from app.models.task import Task, TaskAssignee, TaskStatus
 from app.models.user import User
@@ -109,39 +109,12 @@ class SubmissionService:
                 detail=f"Task with id={task_id} not found.",
             )
 
-        # Check Tier 1 (admin/hr) or Tier 2 (assign_task permission)
-        is_authorized = False
-        user_role = (current_user.role or "").lower()
-        if any(r in user_role for r in ["admin", "hr", "cto", "head_of_operations"]):
+        # Check Tier 1 (staff role) or Tier 2 (assign_task permission), both by
+        # exact match — not substring — against the resolved role/permission set.
+        is_authorized = is_staff(current_user)
+
+        if not is_authorized and await has_permission(current_user, "assign_task", db):
             is_authorized = True
-
-        if not is_authorized:
-            # Check permissions
-            perm_res = await db.execute(
-                select(Permission.perm_desc)
-                .join(RolePermission, RolePermission.perm_id == Permission.id)
-                .join(Role, Role.id == RolePermission.role_id)
-                .join(UserRole, UserRole.role_id == Role.id)
-                .where(
-                    UserRole.user_id == current_user.id,
-                    func.trim(Permission.perm_desc) == "assign_task",
-                )
-            )
-            if perm_res.scalar_one_or_none() is not None:
-                is_authorized = True
-
-        if not is_authorized:
-            # Check role table entries
-            role_res = await db.execute(
-                select(Role.name, Role.role_desc)
-                .join(UserRole, UserRole.role_id == Role.id)
-                .where(UserRole.user_id == current_user.id)
-            )
-            for r_name, r_desc in role_res.all():
-                combo = f"{r_name or ''} {r_desc or ''}".lower()
-                if any(k in combo for k in ["admin", "hr", "cto", "head"]):
-                    is_authorized = True
-                    break
 
         if not is_authorized:
             raise HTTPException(

@@ -9,6 +9,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.pagination import Page
 from app.models.portal import Job, JobApplication, PortalCandidate
 from app.models.user import User
 from app.schemas.portal import ApplicationCreate, ApplicationOut, JobCreate, JobUpdate
@@ -53,17 +54,18 @@ class PortalService:
 
     @staticmethod
     async def list_applications(
-        db: AsyncSession, candidate_id: Optional[UUID]
+        db: AsyncSession, candidate_id: Optional[UUID], page: Page = Page()
     ) -> List[ApplicationOut]:
         """candidate_id=None returns everyone's (staff only, enforced by the router)."""
         query = (
             select(JobApplication, PortalCandidate, Job.title)
             .join(PortalCandidate, PortalCandidate.id == JobApplication.candidate_id)
             .outerjoin(Job, Job.id == JobApplication.job_id)
-            .order_by(JobApplication.applied_at.desc())
+            .order_by(JobApplication.applied_at.desc(), JobApplication.id.desc())
         )
         if candidate_id is not None:
             query = query.where(JobApplication.candidate_id == candidate_id)
+        query = page.apply(query)
         return [
             ApplicationOut(
                 id=a.id,

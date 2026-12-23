@@ -1,0 +1,46 @@
+# Runs on every push to main: creates any missing tables, applies Alembic migrations,
+# then seeds roles/permissions. Vercel deploys the code from the same push.
+#
+# One-time setup: GitHub repo -> Settings -> Secrets and variables -> Actions ->
+# New repository secret named DATABASE_URL (the production connection string).
+name: Migrate production database
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: migrate-production   # never two migrations at once
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      # Only needed so the app settings load; migrations never sign tokens.
+      SECRET_KEY: migration-job-only-not-the-real-key-0123456789
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check the secret is set
+        run: test -n "$DATABASE_URL" || { echo "DATABASE_URL secret is not set"; exit 1; }
+
+      - name: Create missing tables (never alters existing ones)
+        run: python -m scripts.migrate
+
+      - name: Apply Alembic migrations
+        run: alembic upgrade head
+
+      - name: Seed roles and permissions (idempotent)
+        run: python -m scripts.seed_roles

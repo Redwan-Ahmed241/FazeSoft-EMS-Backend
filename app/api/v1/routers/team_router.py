@@ -4,13 +4,11 @@ app/api/v1/routers/team_router.py — Team CRUD + project-team endpoints.
 from typing import List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import get_current_user, require_internal
+from app.core.auth import require_internal, require_permission
 from app.core.database import get_db
-from app.models.role_permission import Permission, Role, RolePermission, UserRole
 from app.models.user import User
 from app.schemas.team import (
     ProjectTeamAssign,
@@ -23,32 +21,6 @@ from app.services.team_service import TeamService
 
 team_router = APIRouter(prefix="/teams", tags=["Teams"])
 project_team_router = APIRouter(prefix="/projects", tags=["Project Teams"])
-
-
-def require_permission(permission_name: str):
-    async def dependency(
-        current_user: User = Depends(get_current_user),
-        db: AsyncSession = Depends(get_db),
-    ) -> User:
-        result = await db.execute(
-            select(Permission.name)
-            .join(RolePermission, RolePermission.perm_id == Permission.id)
-            .join(Role, Role.id == RolePermission.role_id)
-            .join(UserRole, UserRole.role_id == Role.id)
-            .where(
-                UserRole.user_id == current_user.id,
-                Permission.name == permission_name,
-            )
-        )
-        granted = {p for p in result.scalars().all() if p is not None}
-        if permission_name not in granted:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access denied. Requires permission: {permission_name}.",
-            )
-        return current_user
-
-    return dependency
 
 
 @team_router.post("", response_model=TeamWithMembersOut, status_code=status.HTTP_201_CREATED)

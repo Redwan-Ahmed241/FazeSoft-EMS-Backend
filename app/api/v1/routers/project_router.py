@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user, require_internal, require_permission
 from app.core.database import get_db
+from app.core.pagination import Page, page_params
 from app.models.user import User
 from app.schemas.project import ProjectCreate, ProjectOut, ProjectListOut, ProjectUpdate
 from app.schemas.user import UserOut
@@ -53,9 +54,10 @@ async def create_project(
 async def list_projects(
     current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
+    page: Page = Depends(page_params),
 ):
     """Return a lightweight list of all projects."""
-    projects = await ProjectService.get_all_projects(db)
+    projects = await ProjectService.get_all_projects(db, page)
     return [ProjectListOut.model_validate(p) for p in projects]
 
 
@@ -86,12 +88,13 @@ async def delete_project(
 async def get_my_projects(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    page: Page = Depends(page_params),
 ):
     """
     Return projects where the current user is a team member
     (via team_member + project_teams) or manager_id === current_user.id.
     """
-    projects = await ProjectService.get_my_projects(current_user, db)
+    projects = await ProjectService.get_my_projects(current_user, db, page)
     return [ProjectOut.model_validate(p) for p in projects]
 
 
@@ -101,5 +104,5 @@ async def get_project(
     current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
-    """Fetch a single project by ID."""
-    return await ProjectService.get_project_by_id(db, project_id)
+    """Fetch a single project by ID. Restricted to users related to the project (manager, CTO, or team member)."""
+    return await ProjectService.ensure_project_related(project_id, current_user, db)
