@@ -1,50 +1,34 @@
 """
 app/api/v1/routers/auth_router.py — Signup, Login, Employee Creation, and Me endpoints.
 """
+from typing import List
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import rate_limit
+from app.core.auth import get_current_user, require_admin, require_internal, require_permission, require_staff
 from app.core.database import get_db
-from app.services import verification
-from app.core.auth import get_current_user, require_admin, require_internal, require_staff
+from app.core.pagination import Page, page_params
 from app.models.user import User
-from typing import List
-from uuid import UUID
-from sqlalchemy import select, func
-
-from app.models.role_permission import Permission, Role, RolePermission, UserRole
-from app.schemas.user import UserCreate, UserLogin, UserOut, Token, EmployeeCreate, ProfileUpdate, RoleChangeRequest
-
-def require_permission(permission_name: str):
-    """FastAPI dependency that verifies the current user has the required permission."""
-    clean_perm = permission_name.strip()
-
-    async def dependency(
-        current_user: User = Depends(get_current_user),
-        db: AsyncSession = Depends(get_db),
-    ) -> User:
-        result = await db.execute(
-            select(Permission.perm_desc)
-            .join(RolePermission, RolePermission.perm_id == Permission.id)
-            .join(Role, Role.id == RolePermission.role_id)
-            .join(UserRole, UserRole.role_id == Role.id)
-            .where(
-                UserRole.user_id == current_user.id,
-                func.trim(Permission.perm_desc) == clean_perm,
-            )
-        )
-        granted = {p.strip() for p in result.scalars().all() if p is not None}
-        if clean_perm not in granted:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access denied. Requires permission: {clean_perm}.",
-            )
-        return current_user
-
-    return dependency
-
+from app.schemas.user import (
+    AssignRoleRequest,
+    AttachPermissionRequest,
+    CountData,
+    EmployeeCreate,
+    ProfileUpdate,
+    RolePermissionItemOut,
+    RoleWithPermissionsOut,
+    Token,
+    UserCreate,
+    UserLogin,
+    UserOut,
+    UserRoleOut,
+    UserRoleWithRoleOut,
+)
+from app.services import verification
 from app.services.auth_service import AuthService
 
 router = APIRouter(tags=["Authentication"])
@@ -83,10 +67,10 @@ async def login(
 @router.post("/auth/create-employee", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 async def create_employee(
     payload: EmployeeCreate,
-    current_user: User = Depends(require_permission("change_role")),
+    current_user: User = Depends(require_permission("manage_roles")),
     db: AsyncSession = Depends(get_db),
 ):
-    """Create an employee login account. Protected: requires 'change_role' permission."""
+    """Create an employee login account. Protected: requires 'manage_roles' permission."""
     return await AuthService.create_employee(db, payload)
 
 
@@ -99,14 +83,14 @@ async def get_me(
     return await AuthService.get_me(db, current_user)
 
 
-@router.get("/auth/users", response_model=List[UserOut])
 @router.get("/users", response_model=List[UserOut])
 async def list_users(
     current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
+    page: Page = Depends(page_params),
 ):
     """List all registered users (for team member assignment)."""
-    return await AuthService.get_all_users(db)
+    return await AuthService.get_all_users(db, page)
 
 
 @router.put("/auth/me", response_model=UserOut)
@@ -118,23 +102,84 @@ async def update_me(
     return await AuthService.update_profile(db, current_user, payload)
 
 
-@router.patch("/users/{user_id}/role", response_model=UserOut)
-async def change_user_role_endpoint(
-    user_id: UUID,
-    payload: RoleChangeRequest,
-    current_user: User = Depends(require_permission("change_role")),
+@router.get("/roles", response_model=List[RoleWithPermissionsOut])
+async def list_roles(
+    current_user: User = Depends(require_permission("view_roles")),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Change the role of a target user.
-    Protected: current user must have 'change_role' permission.
-    """
-    return await AuthService.change_user_role(
-        target_user_id=user_id,
-        role_name=payload.role_name,
-        current_user=current_user,
-        db=db,
-    )
+    """List all roles with their permissions. Protected: requires 'view_roles' permission."""
+    _ = current_user
+    return await AuthService.get_all_roles(db)
+
+
+@router.get("/roles/user/{user_id}", response_model=List[UserRoleWithRoleOut])
+async def get_user_roles(
+    user_id: UUID,
+    current_user: User = Depends(require_permission("view_roles")),
+    db: AsyncSession = Depends(get_db),
+):
+    """List all roles assigned to a specific user. Protected: requires 'view_roles' permission."""
+    _ = current_user
+    return await AuthService.get_user_roles(user_id, db)
+
+
+@router.post("/roles/assign", response_model=UserRoleOut, status_code=status.HTTP_201_CREATED)
+async def assign_role_to_user(
+    payload: AssignRoleRequest,
+    current_user: User = Depends(require_permission("manage_roles")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Assign a role to a user. Protected: requires 'manage_roles' permission."""
+    return await AuthService.assign_role(payload, current_user, db)
+
+
+@router.delete("/roles/revoke", response_model=CountData)
+async def revoke_role_from_user(
+    user_id: UUID,
+    role_id: UUID,
+    current_user: User = Depends(require_permission("manage_roles")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Revoke a role from a user, e.g. DELETE /roles/revoke?user_id=...&role_id=.... Protected: requires 'manage_roles' permission."""
+    payload = AssignRoleRequest(user_id=user_id, role_id=role_id)
+    return await AuthService.revoke_role(payload, current_user, db)
+
+
+@router.get("/roles/{role_id}", response_model=RoleWithPermissionsOut)
+async def get_role_by_id(
+    role_id: UUID,
+    current_user: User = Depends(require_permission("view_roles")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Fetch a single role by ID with its permissions. Protected: requires 'view_roles' permission."""
+    _ = current_user
+    return await AuthService.get_role_by_id(role_id, db)
+
+
+@router.post(
+    "/roles/{role_id}/permissions",
+    response_model=RolePermissionItemOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def attach_permission_to_role(
+    role_id: UUID,
+    payload: AttachPermissionRequest,
+    current_user: User = Depends(require_permission("manage_roles")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Attach a permission to a role. Protected: requires 'manage_roles' permission."""
+    return await AuthService.attach_permission(role_id, payload, current_user, db)
+
+
+@router.delete("/roles/{role_id}/permissions/{permission_id}", response_model=CountData)
+async def detach_permission_from_role(
+    role_id: UUID,
+    permission_id: UUID,
+    current_user: User = Depends(require_permission("manage_roles")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Detach a permission from a role. Protected: requires 'manage_roles' permission."""
+    return await AuthService.detach_permission(role_id, permission_id, current_user, db)
 
 
 def _page(body: str) -> HTMLResponse:

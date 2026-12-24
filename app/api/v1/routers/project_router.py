@@ -7,8 +7,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import get_current_user, require_internal, require_role_and_permission
+from app.core.auth import get_current_user, require_internal, require_permission
 from app.core.database import get_db
+from app.core.pagination import Page, page_params
 from app.models.user import User
 from app.schemas.project import ProjectCreate, ProjectOut, ProjectListOut, ProjectUpdate
 from app.schemas.user import UserOut
@@ -21,7 +22,8 @@ router = APIRouter(
     dependencies=[Depends(require_internal)],
 )
 
-require_project_creator = require_role_and_permission("CTO", "create_project")
+require_project_creator = require_permission("create_project")
+require_project_delete = require_permission("project_delete")
 
 
 @router.get("/managers", response_model=List[UserOut])
@@ -53,9 +55,10 @@ async def create_project(
 async def list_projects(
     current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
+    page: Page = Depends(page_params),
 ):
     """Return a lightweight list of all projects."""
-    projects = await ProjectService.get_all_projects(db)
+    projects = await ProjectService.get_all_projects(db, page)
     return [ProjectListOut.model_validate(p) for p in projects]
 
 
@@ -63,20 +66,20 @@ async def list_projects(
 async def update_project(
     project_id: UUID,
     payload: ProjectUpdate,
-    current_user: User = Depends(require_project_creator),
+    current_user: User = Depends(require_project_delete),
     db: AsyncSession = Depends(get_db),
 ):
-    """Update editable project fields."""
+    """Update editable project fields. Requires the project_delete permission."""
     return await ProjectService.update_project(db, project_id, payload, current_user)
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project(
     project_id: UUID,
-    current_user: User = Depends(require_project_creator),
+    current_user: User = Depends(require_project_delete),
     db: AsyncSession = Depends(get_db),
 ):
-    """Delete a project (also removes its project-team links)."""
+    """Delete a project (also removes its project-team links). Requires the project_delete permission."""
     await ProjectService.delete_project(db, project_id)
     return None
 
@@ -86,12 +89,13 @@ async def delete_project(
 async def get_my_projects(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    page: Page = Depends(page_params),
 ):
     """
     Return projects where the current user is a team member
     (via team_member + project_teams) or manager_id === current_user.id.
     """
-    projects = await ProjectService.get_my_projects(current_user, db)
+    projects = await ProjectService.get_my_projects(current_user, db, page)
     return [ProjectOut.model_validate(p) for p in projects]
 
 
@@ -101,5 +105,5 @@ async def get_project(
     current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
-    """Fetch a single project by ID."""
-    return await ProjectService.get_project_by_id(db, project_id)
+    """Fetch a single project by ID. Restricted to users related to the project (manager, CTO, or team member)."""
+    return await ProjectService.ensure_project_related(project_id, current_user, db)

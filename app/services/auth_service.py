@@ -7,11 +7,30 @@ from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
+from sqlalchemy.orm import selectinload
 
 from app.models.user import User
 from app.models.role_permission import Role, UserRole, Permission, RolePermission
-from app.schemas.user import UserCreate, UserLogin, UserOut, Token, EmployeeCreate, ProfileUpdate
+from app.schemas.user import (
+    AssignRoleRequest,
+    AttachPermissionRequest,
+    CountData,
+    EmployeeCreate,
+    PermissionOut,
+    ProfileUpdate,
+    RoleBasicOut,
+    RolePermissionItemOut,
+    RolePermissionOut,
+    RoleWithPermissionsOut,
+    Token,
+    UserCreate,
+    UserLogin,
+    UserOut,
+    UserRoleOut,
+    UserRoleWithRoleOut,
+)
 from app.core.auth import ADMIN_ROLES, get_password_hash, verify_password, create_access_token
+from app.core.pagination import Page
 
 
 async def _resolve_rbac_role(db: AsyncSession, user_id) -> tuple[str, Optional[str], Optional[str], list[str]]:
@@ -47,6 +66,47 @@ def _user_out(user: User, role_info: tuple[str, Optional[str], Optional[str], li
     data.role_desc = role_desc
     data.permissions = perms
     return data
+
+
+def _is_cto(user: User) -> bool:
+    return "cto" in getattr(user, "role_names", frozenset())
+
+
+def _is_admin_level(role_name: Optional[str]) -> bool:
+    return (role_name or "").strip().lower() in ADMIN_ROLES
+
+
+def _forbid(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+async def _user_holds_admin_role(db: AsyncSession, user_id: UUID) -> bool:
+    res = await db.execute(
+        select(Role.name).join(UserRole, UserRole.role_id == Role.id).where(UserRole.user_id == user_id)
+    )
+    return any(_is_admin_level(name) for name in res.scalars().all())
+
+
+async def _check_may_change_roles(db: AsyncSession, actor: User, target_user_id: UUID, role: Role) -> None:
+    """Role changes are the CTO's power: everyone else may manage only non-admin staff."""
+    if target_user_id == actor.id:
+        raise _forbid("You cannot change your own role.")
+    if _is_cto(actor):
+        return
+    if _is_admin_level(role.name):
+        raise _forbid("Only the CTO can grant or revoke this role.")
+    if await _user_holds_admin_role(db, target_user_id):
+        raise _forbid("Only the CTO can change the roles of an admin.")
+
+
+async def _check_may_edit_role_permissions(db: AsyncSession, actor: User, role: Role) -> None:
+    """What a role may do is the CTO's call, except for ordinary roles the actor does not hold."""
+    if _is_cto(actor):
+        return
+    if _is_admin_level(role.name):
+        raise _forbid("Only the CTO can change the permissions of an admin role.")
+    if (role.name or "").strip().lower() in getattr(actor, "role_names", frozenset()):
+        raise _forbid("You cannot change the permissions of your own role.")
 
 
 class AuthService:
@@ -124,7 +184,7 @@ raw_user_meta_data={
         # on_auth_user_created assigns Candidate to every new auth.users row.
         # Overwrite it with Intern, the role this endpoint actually grants.
         # raw_app_meta_data.role is kept in sync by the on_user_role_changed
-        # DB trigger (scripts/setup_role_sync_trigger.py) — nothing here writes it.
+        # DB trigger (alembic/versions/0012_legacy_script_objects.py) — nothing here writes it.
         intern_role_result = await db.execute(
             select(Role).where((Role.name == "Intern") | (Role.role_desc == "Intern"))
         )
@@ -144,11 +204,13 @@ raw_user_meta_data={
         return _user_out(user, role)
 
     @staticmethod
-    async def get_all_users(db: AsyncSession) -> list[UserOut]:
+    async def get_all_users(db: AsyncSession, page: Page = Page()) -> list[UserOut]:
         result = await db.execute(
-            select(User)
-            .where(User.deleted_at.is_(None), User.banned_until.is_(None))
-            .order_by(User.created_at.desc())
+            page.apply(
+                select(User)
+                .where(User.deleted_at.is_(None), User.banned_until.is_(None))
+                .order_by(User.created_at.desc(), User.id)
+            )
         )
         users = result.scalars().all()
         if not users:
@@ -197,82 +259,192 @@ raw_user_meta_data={
         return _user_out(user, role)
 
     @staticmethod
-    async def change_user_role(
-        target_user_id: UUID,
-        role_name: str,
+    def _serialize_role(role: Role) -> RoleWithPermissionsOut:
+        return RoleWithPermissionsOut(
+            id=role.id,
+            name=role.name or role.role_desc or "",
+            created_at=role.created_at,
+            role_permissions=[
+                RolePermissionOut(
+                    id=rp.id,
+                    role_id=rp.role_id,
+                    permission_id=rp.perm_id,
+                    permission=PermissionOut(
+                        id=rp.permission.id,
+                        name=rp.permission.name or (rp.permission.perm_desc or "").strip(),
+                        created_at=rp.permission.created_at,
+                    ),
+                )
+                for rp in role.role_permissions
+                if rp.permission is not None
+            ],
+        )
+
+    @staticmethod
+    async def get_all_roles(db: AsyncSession) -> list[RoleWithPermissionsOut]:
+        """List all roles with their assigned permissions."""
+        result = await db.execute(
+            select(Role)
+            .options(selectinload(Role.role_permissions).selectinload(RolePermission.permission))
+            .order_by(Role.created_at.asc())
+        )
+        return [AuthService._serialize_role(role) for role in result.scalars().all()]
+
+    @staticmethod
+    async def get_role_by_id(role_id: UUID, db: AsyncSession) -> RoleWithPermissionsOut:
+        """Fetch a single role by ID with its permissions."""
+        result = await db.execute(
+            select(Role)
+            .options(selectinload(Role.role_permissions).selectinload(RolePermission.permission))
+            .where(Role.id == role_id)
+        )
+        role = result.scalar_one_or_none()
+        if not role:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found.")
+        return AuthService._serialize_role(role)
+
+    @staticmethod
+    async def get_user_roles(user_id: UUID, db: AsyncSession) -> list[UserRoleWithRoleOut]:
+        """List all roles assigned to a specific user."""
+        result = await db.execute(
+            select(UserRole)
+            .options(selectinload(UserRole.role))
+            .where(UserRole.user_id == user_id)
+            .order_by(UserRole.created_at.asc())
+        )
+        return [
+            UserRoleWithRoleOut(
+                id=ur.id,
+                user_id=ur.user_id,
+                role_id=ur.role_id,
+                assigned_by=ur.assigned_by,
+                created_at=ur.created_at,
+                role=RoleBasicOut(
+                    id=ur.role.id,
+                    name=ur.role.name or ur.role.role_desc or "",
+                    created_at=ur.role.created_at,
+                ),
+            )
+            for ur in result.scalars().all()
+            if ur.role is not None
+        ]
+
+    @staticmethod
+    async def assign_role(
+        payload: AssignRoleRequest,
         current_user: User,
         db: AsyncSession,
-    ) -> UserOut:
-        # Business rule 3: A user cannot change their own role
-        if current_user.id == target_user_id or str(current_user.id) == str(target_user_id):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You cannot change your own role.",
-            )
-
-        # Fetch target user -> 404 if not found
-        result = await db.execute(
-            select(User).where(
-                User.id == target_user_id,
-                User.deleted_at.is_(None),
-                User.banned_until.is_(None),
-            )
-        )
-        target_user = result.scalar_one_or_none()
+    ) -> UserRoleOut:
+        """Assign a single role to a user, replacing any existing role."""
+        target_user = await db.get(User, payload.user_id)
         if not target_user:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Target user not found.",
-            )
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+        role = await db.get(Role, payload.role_id)
+        if not role:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found.")
 
-        # Check target is not CTO -> 403
-        target_role_info = await _resolve_rbac_role(db, target_user.id)
-        target_role_name = target_role_info[1]
-        if target_role_name and target_role_name.strip().upper() == "CTO":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Cannot change role of a CTO.",
-            )
-
-        # Fetch role by role_name -> 404 if not found
-        clean_role_name = role_name.strip()
-        role_result = await db.execute(
-            select(Role).where(
-                (Role.name == clean_role_name) | (Role.role_desc == clean_role_name)
+        existing = await db.execute(
+            select(UserRole).where(
+                UserRole.user_id == payload.user_id,
+                UserRole.role_id == payload.role_id,
             )
         )
-        new_role = role_result.scalars().first()
-        if not new_role:
+        if existing.scalar_one_or_none():
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Role '{clean_role_name}' not found.",
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Role is already assigned to this user",
             )
 
-        # Only an admin may grant an admin-level role (HR with change_role must not mint a CTO).
-        if (new_role.name or "").strip().lower() in ADMIN_ROLES and not (
-            getattr(current_user, "role_names", frozenset()) & ADMIN_ROLES
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only an admin can grant this role.",
-            )
+        await _check_may_change_roles(db, current_user, payload.user_id, role)
 
-        # Delete existing row from user_role where user_id = target_user_id
-        await db.execute(
-            delete(UserRole).where(UserRole.user_id == target_user_id)
+        await db.execute(delete(UserRole).where(UserRole.user_id == payload.user_id))
+
+        ur = UserRole(
+            user_id=payload.user_id,
+            role_id=payload.role_id,
+            assigned_by=current_user.id,
         )
+        db.add(ur)
 
-        # Insert new row into user_role (user_id, role_id)
-        new_user_role = UserRole(user_id=target_user_id, role_id=new_role.id)
-        db.add(new_user_role)
-
-        # Commit in single transaction
+        # raw_app_meta_data.role is kept in sync by the on_user_role_changed DB trigger.
         await db.commit()
-        await db.refresh(target_user)
+        await db.refresh(ur)
+        return UserRoleOut(
+            id=ur.id,
+            user_id=ur.user_id,
+            role_id=ur.role_id,
+            assigned_by=ur.assigned_by,
+            created_at=ur.created_at,
+        )
 
-        # Return updated UserOut
-        updated_role_info = await _resolve_rbac_role(db, target_user.id)
-        return _user_out(target_user, updated_role_info)
+    @staticmethod
+    async def revoke_role(payload: AssignRoleRequest, current_user: User, db: AsyncSession) -> CountData:
+        """Revoke a role from a user."""
+        role = await db.get(Role, payload.role_id)
+        if not role:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found.")
+        await _check_may_change_roles(db, current_user, payload.user_id, role)
+        result = await db.execute(
+            delete(UserRole).where(
+                UserRole.user_id == payload.user_id,
+                UserRole.role_id == payload.role_id,
+            )
+        )
+        await db.commit()
+        return CountData(count=result.rowcount or 0)
+
+    @staticmethod
+    async def attach_permission(
+        role_id: UUID,
+        payload: AttachPermissionRequest,
+        current_user: User,
+        db: AsyncSession,
+    ) -> RolePermissionItemOut:
+        """Attach a permission to a role."""
+        role = await db.get(Role, role_id)
+        if not role:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found.")
+        await _check_may_edit_role_permissions(db, current_user, role)
+        if not await db.get(Permission, payload.permission_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Permission not found.")
+
+        existing = await db.execute(
+            select(RolePermission).where(
+                RolePermission.role_id == role_id,
+                RolePermission.perm_id == payload.permission_id,
+            )
+        )
+        if existing.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Permission is already assigned to this role",
+            )
+
+        rp = RolePermission(role_id=role_id, perm_id=payload.permission_id)
+        db.add(rp)
+        await db.commit()
+        await db.refresh(rp)
+        return RolePermissionItemOut(id=rp.id, role_id=rp.role_id, permission_id=rp.perm_id)
+
+    @staticmethod
+    async def detach_permission(
+        role_id: UUID,
+        permission_id: UUID,
+        current_user: User,
+        db: AsyncSession,
+    ) -> CountData:
+        """Detach a permission from a role."""
+        role = await db.get(Role, role_id)
+        if role:
+            await _check_may_edit_role_permissions(db, current_user, role)
+        result = await db.execute(
+            delete(RolePermission).where(
+                RolePermission.role_id == role_id,
+                RolePermission.perm_id == permission_id,
+            )
+        )
+        await db.commit()
+        return CountData(count=result.rowcount or 0)
 
     @staticmethod
     async def update_profile(db: AsyncSession, user: User, payload: ProfileUpdate) -> UserOut:

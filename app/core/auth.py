@@ -9,7 +9,7 @@ import bcrypt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.core.database import get_db
@@ -219,11 +219,49 @@ def require_role_and_permission(role_name: str, permission_name: str):
     return dependency
 
 
+async def has_permission(user, permission_name: str, db: AsyncSession) -> bool:
+    """True if the user's role grants the permission (matched on name or trimmed perm_desc)."""
+    from app.models.role_permission import Permission, Role, RolePermission, UserRole
+
+    clean_perm = permission_name.strip()
+    result = await db.execute(
+        select(Permission.id)
+        .join(RolePermission, RolePermission.perm_id == Permission.id)
+        .join(Role, Role.id == RolePermission.role_id)
+        .join(UserRole, UserRole.role_id == Role.id)
+        .where(
+            UserRole.user_id == user.id,
+            (Permission.name == clean_perm) | (func.trim(Permission.perm_desc) == clean_perm),
+        )
+    )
+    return result.scalars().first() is not None
+
+
+def require_permission(permission_name: str):
+    """Verify the current user's role grants the given permission."""
+    from app.models.user import User
+
+    clean_perm = permission_name.strip()
+
+    async def dependency(
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> User:
+        if not await has_permission(current_user, clean_perm, db):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied. Requires permission: {clean_perm}.",
+            )
+        return current_user
+
+    return dependency
+
+
 async def require_verified(current_user=Depends(get_current_user)):
     """Records are matched by email, so an applicant must have proved they own it."""
     if not is_internal(current_user) and not current_user.email_confirmed_at:
         raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            "Verify your email first. Check your inbox, or sign in again for a new link.",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Verify your email first. Check your inbox, or sign in again for a new link.",
         )
     return current_user

@@ -2,9 +2,9 @@
 app/schemas/user.py — Pydantic schemas for User & Auth.
 """
 from datetime import datetime
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
-from pydantic import BaseModel, EmailStr, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 class UserCreate(BaseModel):
@@ -56,6 +56,63 @@ class Token(BaseModel):
     user: UserOut
 
 
+class PermissionOut(BaseModel):
+    id: UUID
+    name: str
+    created_at: Optional[datetime] = None
+
+
+class RolePermissionOut(BaseModel):
+    id: UUID
+    role_id: UUID
+    permission_id: UUID
+    permission: PermissionOut
+
+
+class RoleWithPermissionsOut(BaseModel):
+    id: UUID
+    name: str
+    created_at: Optional[datetime] = None
+    role_permissions: List[RolePermissionOut] = []
+
+
+class RoleBasicOut(BaseModel):
+    id: UUID
+    name: str
+    created_at: Optional[datetime] = None
+
+
+class UserRoleOut(BaseModel):
+    id: UUID
+    user_id: UUID
+    role_id: UUID
+    assigned_by: Optional[UUID] = None
+    created_at: datetime
+
+
+class UserRoleWithRoleOut(UserRoleOut):
+    role: RoleBasicOut
+
+
+class AssignRoleRequest(BaseModel):
+    user_id: UUID
+    role_id: UUID
+
+
+class CountData(BaseModel):
+    count: int
+
+
+class AttachPermissionRequest(BaseModel):
+    permission_id: UUID
+
+
+class RolePermissionItemOut(BaseModel):
+    id: UUID
+    role_id: UUID
+    permission_id: UUID
+
+
 class ProfileUpdate(BaseModel):
     """Fields a user may change on their own account. Role is not one of them."""
     full_name: Optional[str] = Field(default=None, max_length=200)
@@ -68,7 +125,3 @@ class ProfileUpdate(BaseModel):
 
 class RoleUpdate(BaseModel):
     role: Literal["admin", "hr", "employee", "candidate"]
-
-
-class RoleChangeRequest(BaseModel):
-    role_name: str

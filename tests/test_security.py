@@ -10,6 +10,8 @@ import uuid
 from datetime import date
 from unittest.mock import AsyncMock, MagicMock
 
+from fastapi import HTTPException
+
 from app.core.auth import get_current_user
 from app.core.database import get_db
 from app.main import app
@@ -62,6 +64,9 @@ class Client:
 
     def put(self, path, json=None):
         return self._call("PUT", path, json)
+
+    def delete(self, path):
+        return self._call("DELETE", path)
 
     def patch(self, path, json=None):
         return self._call("PATCH", path, json)
@@ -125,7 +130,7 @@ class CandidateIsLimited(Base):
 
     def test_cannot_read_internal_data(self):
         self.login("Candidate")
-        for path in ("/api/v1/auth/users", "/api/v1/clients", "/api/v1/projects",
+        for path in ("/api/v1/users", "/api/v1/clients", "/api/v1/projects",
                      "/api/v1/teams", f"/api/v1/projects/{uuid.uuid4()}/tasks"):
             with self.subTest(path=path):
                 self.assertEqual(self.client.get(path).status_code, 403)
@@ -137,39 +142,141 @@ class CandidateIsLimited(Base):
         self.db.add.assert_not_called()
 
     def test_employee_cannot_change_roles(self):
-        self.login("Junior_Frontend")  # holds no 'change_role' permission
-        url = f"/api/v1/users/{uuid.uuid4()}/role"
-        self.assertEqual(self.client.patch(url, json={"role_name": "CTO"}).status_code, 403)
+        self.login("Junior_Frontend")  # holds no 'manage_roles' permission
+        body = {"user_id": str(uuid.uuid4()), "role_id": str(uuid.uuid4())}
+        self.assertEqual(self.client.post("/api/v1/roles/assign", json=body).status_code, 403)
         self.db.commit.assert_not_awaited()
 
     def test_hr_cannot_hand_out_an_admin_role(self):
-        from unittest.mock import patch
         from fastapi import HTTPException
+        from app.schemas.user import AssignRoleRequest
         from app.services import auth_service
 
         target = MagicMock(id=uuid.uuid4())
-        found_user, found_role = MagicMock(), MagicMock()
-        found_user.scalar_one_or_none.return_value = target
-        found_role.scalars.return_value.first.return_value = MagicMock(name="x", id=uuid.uuid4())
-        found_role.scalars.return_value.first.return_value.name = "CTO"
-        self.db.execute.side_effect = [found_user, found_role]
+        cto_role = MagicMock(id=uuid.uuid4())
+        cto_role.name = "CTO"
+        self.db.get.side_effect = [target, cto_role]  # User lookup, then Role lookup
         hr = account("HR_Manager")
-        with patch.object(auth_service, "_resolve_rbac_role",
-                          AsyncMock(return_value=("Intern", "Intern", "Intern", []))):
-            with self.assertRaises(HTTPException) as caught:
-                asyncio.run(auth_service.AuthService.change_user_role(uuid.uuid4(), "CTO", hr, self.db))
+        payload = AssignRoleRequest(user_id=target.id, role_id=cto_role.id)
+        with self.assertRaises(HTTPException) as caught:
+            asyncio.run(auth_service.AuthService.assign_role(payload, hr, self.db))
         self.assertEqual(caught.exception.status_code, 403)
         self.db.commit.assert_not_awaited()
+
+    def _role(self, name):
+        role = MagicMock(id=uuid.uuid4())
+        role.name = name
+        return role
+
+    def _names_result(self, *names):
+        res = MagicMock()
+        res.scalars.return_value.all.return_value = list(names)
+        res.scalar_one_or_none.return_value = None
+        return res
+
+    def _call(self, name, *args):
+        from fastapi import HTTPException
+        from app.services import auth_service
+
+        with self.assertRaises(HTTPException) as caught:
+            asyncio.run(getattr(auth_service.AuthService, name)(*args))
+        self.assertEqual(caught.exception.status_code, 403)
+        self.db.commit.assert_not_awaited()
+
+    def test_nobody_changes_their_own_role(self):
+        from app.schemas.user import AssignRoleRequest
+
+        hr = account("HR_Manager")
+        intern = self._role("Intern")
+        self.db.get.side_effect = [MagicMock(id=hr.id), intern]
+        self._call("assign_role", AssignRoleRequest(user_id=hr.id, role_id=intern.id), hr, self.db)
+
+    def test_hr_cannot_demote_a_cto(self):
+        from app.schemas.user import AssignRoleRequest
+
+        hr, cto_id, intern = account("HR_Manager"), uuid.uuid4(), self._role("Intern")
+        self.db.get.side_effect = [MagicMock(id=cto_id), intern]
+        self.db.execute.side_effect = [self._names_result(), self._names_result("CTO")]
+        self._call("assign_role", AssignRoleRequest(user_id=cto_id, role_id=intern.id), hr, self.db)
+
+    def test_hr_cannot_revoke_an_admin_role(self):
+        from app.schemas.user import AssignRoleRequest
+
+        hr, cto_role = account("HR_Manager"), self._role("CTO")
+        self.db.get.side_effect = [cto_role]
+        self._call("revoke_role", AssignRoleRequest(user_id=uuid.uuid4(), role_id=cto_role.id), hr, self.db)
+
+    def test_hr_cannot_edit_permissions_of_an_admin_role_or_their_own_role(self):
+        from app.schemas.user import AttachPermissionRequest
+
+        hr = account("HR_Manager")
+        body = AttachPermissionRequest(permission_id=uuid.uuid4())
+        for role in (self._role("CTO"), self._role("HR_Manager")):
+            self.db.get.side_effect = [role]
+            self._call("attach_permission", role.id, body, hr, self.db)
+            self.db.get.side_effect = [role]
+            self._call("detach_permission", role.id, body.permission_id, hr, self.db)
+
+    def test_cto_may_still_change_roles(self):
+        from app.schemas.user import AssignRoleRequest
+        from app.services import auth_service
+
+        cto, target, intern = account("CTO"), MagicMock(id=uuid.uuid4()), self._role("Intern")
+        self.db.get.side_effect = [target, intern]
+        self.db.refresh = AsyncMock()
+        try:
+            asyncio.run(auth_service.AuthService.assign_role(
+                AssignRoleRequest(user_id=target.id, role_id=intern.id), cto, self.db))
+        except Exception:
+            pass  # the response model needs real rows; the guard is what matters here
+        self.db.commit.assert_awaited()
 
     def test_hr_role_from_rbac_table_is_case_insensitive(self):
         self.login("HR_Manager")
         self.assertEqual(self.client.get("/api/v1/clients").status_code, 200)
 
 
+class OnlyProjectMembersRead(Base):
+    def test_outsider_is_refused_on_project_task_and_team_reads(self):
+        project = MagicMock(manager_id=uuid.uuid4())  # not the caller; nothing else links the caller
+        self.db.get.return_value = project
+        self.login("Intern")
+        pid, tid = uuid.uuid4(), uuid.uuid4()
+        for path in (f"/api/v1/projects/{pid}/tasks", f"/api/v1/projects/{pid}/tasks/{tid}",
+                     f"/api/v1/projects/{pid}/teams"):
+            self.assertEqual(self.client.get(path).status_code, 403, path)
+
+
+class NoSelfReview(Base):
+    def test_submitter_cannot_review_their_own_submission(self):
+        from app.models.task import TaskStatus
+        from app.schemas.submission import TaskReviewRequest
+        from app.services.submission_service import SubmissionService
+
+        me = account("CTO")
+        self.db.get.return_value = MagicMock(status=TaskStatus.InReview, assigned_by=uuid.uuid4())
+        found = MagicMock()
+        found.scalar_one_or_none.return_value = me.id  # the latest submission is mine
+        self.db.execute.return_value = found
+        payload = MagicMock(spec=TaskReviewRequest)
+        with self.assertRaises(HTTPException) as caught:
+            asyncio.run(SubmissionService.review_task(uuid.uuid4(), payload, me, self.db))
+        self.assertEqual(caught.exception.status_code, 403)
+
+
+class ProjectEditNeedsDeletePermission(Base):
+    def test_project_edit_and_delete_need_project_delete(self):
+        self.login("Head_of_Operations")  # may create projects, not delete them
+        pid = uuid.uuid4()
+        body = {"project_name": "X"}
+        self.assertEqual(self.client.put(f"/api/v1/projects/{pid}", json=body).status_code, 403)
+        self.assertEqual(self.client.delete(f"/api/v1/projects/{pid}").status_code, 403)
+
+
 class ProjectEditWorks(Base):
     def test_update_project_does_not_crash(self):
         from app.services.project_service import ProjectService
-        from app.api.v1.routers.project_router import require_project_creator
+        from app.api.v1.routers.project_router import require_project_delete
 
         now = "2026-01-01T00:00:00Z"
         project = MagicMock(
@@ -180,7 +287,7 @@ class ProjectEditWorks(Base):
         found = MagicMock()
         found.scalar_one_or_none.return_value = project
         self.db.execute.return_value = found
-        app.dependency_overrides[require_project_creator] = lambda: account("CTO")
+        app.dependency_overrides[require_project_delete] = lambda: account("CTO")
         app.dependency_overrides[get_current_user] = lambda: account("CTO")
 
         reply = self.client.put(
@@ -205,7 +312,7 @@ class NoNPlusOne(Base):
         self.db.execute.side_effect = [found_users, found_roles, found_perms]
         self.login("HR")
 
-        reply = self.client.get("/api/v1/auth/users")
+        reply = self.client.get("/api/v1/users")
         self.assertEqual(reply.status_code, 200, reply.text)
         self.assertEqual(len(reply.json()), 5)
         self.assertEqual(self.db.execute.await_count, 3)  # users, roles, permissions: not 1 + 5N

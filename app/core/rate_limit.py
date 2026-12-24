@@ -2,7 +2,7 @@
 app/core/rate_limit.py — fixed-window counter in Postgres.
 
 In the database rather than memory: serverless instances do not share memory.
-Needs the rate_limit table (scripts/create_rate_limit_table.py).
+Needs the rate_limit table (alembic/versions/0012_legacy_script_objects.py).
 """
 from fastapi import HTTPException, Request, status
 from sqlalchemy import text
