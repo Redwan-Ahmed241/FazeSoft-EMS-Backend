@@ -46,10 +46,10 @@ def _run_migrations(connection) -> None:
 
 async def run_migrations_online() -> None:
     url = _database_url()
-    # Same pooler-safe statement settings as the app; no pool for a one-shot CLI run.
-    engine = create_async_engine(
-        url, poolclass=NullPool, connect_args=engine_options(url)["connect_args"]
-    )
+    # Same pooler-safe statement settings as the app, but without its 15 s command timeout:
+    # an index build or enum change may legitimately take longer. No pool for a one-shot run.
+    connect_args = {k: v for k, v in engine_options(url)["connect_args"].items() if k != "command_timeout"}
+    engine = create_async_engine(url, poolclass=NullPool, connect_args=connect_args)
     async with engine.connect() as connection:
         await connection.run_sync(_run_migrations)
     await engine.dispose()

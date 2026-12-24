@@ -22,6 +22,7 @@ PERMISSIONS = [
     "manage_roles",
     "create_client",
     "create_project",
+    "project_delete",
     "create_team",
     "assign_task",
     "update_task",
@@ -61,17 +62,17 @@ ROLES = {
     "junior_frontend": {
         "role_desc": "Junior Frontend",
         "description": "Frontend developer",
-        "perms": ["update_task"],
+        "perms": [],
     },
     "junior_backend": {
         "role_desc": "Junior Backend",
         "description": "Backend developer",
-        "perms": ["update_task"],
+        "perms": [],
     },
     "Intern": {
         "role_desc": "Intern",
         "description": "Newly created employee / intern",
-        "perms": ["update_task"],
+        "perms": [],
     },
     "candidate": {
         "role_desc": "Candidate",

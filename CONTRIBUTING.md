@@ -20,6 +20,7 @@ uvicorn app.main:app --reload --port 8000
 
 - API docs: http://localhost:8000/docs
 - Required settings: `DATABASE_URL` (`postgresql+asyncpg://...`) and `SECRET_KEY`. Everything else in `app/core/config.py` has a default.
+- **A new database:** `alembic upgrade head`, then `python -m scripts.seed_roles`. Nothing else. (See `alembic/README.md`.)
 - `SETUP.md` is older than the current layout. Where it disagrees with this file (for example `backend/`, `python migrate.py` or `uvicorn main:app`), follow this file.
 
 **Never commit `.env`**, and never commit keys, passwords or connection strings anywhere: not in code, `alembic.ini`, tests or docs.
@@ -102,7 +103,7 @@ alembic upgrade head                       # apply (DATABASE_URL comes from .env
 ```
 
 Rules for every migration:
-1. **One concept per revision**, numbered in sequence (`0010_...`), with a correct `down_revision`.
+1. **One concept per revision**, numbered in sequence (`0016_...`), with a correct `down_revision`.
 2. **Safe to run twice:** use `IF NOT EXISTS` / `IF EXISTS`.
 3. **Adding a required column takes three steps:** add it nullable, backfill it, then `SET NOT NULL`. A large backfill goes in its own revision or script.
 4. **Indexes on live tables** use `CREATE INDEX CONCURRENTLY` inside `op.get_context().autocommit_block()`. Do the same for `ALTER TYPE ... ADD VALUE`.

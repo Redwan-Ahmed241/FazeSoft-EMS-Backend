@@ -63,11 +63,11 @@ async def get_all_tasks(
     db: AsyncSession = Depends(get_db),
     page: Page = Depends(page_params),
 ):
-    """Fetch all tasks for a project (optionally filtered by team_id). Protected: employees only."""
-    _ = current_user
+    """Fetch all tasks for a project (optionally filtered by team_id). Protected: the CTO, the project's manager, or a member of one of its teams."""
     return await TaskService.get_all_tasks(
         project_id=project_id,
         db=db,
+        current_user=current_user,
         team_id=team_id,
         page=page,
     )
@@ -88,12 +88,12 @@ async def get_task_by_id(
     current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
-    """Fetch a single task by ID. Protected: employees only."""
-    _ = current_user
+    """Fetch a single task by ID. Protected: the CTO, the project's manager, or a member of one of its teams."""
     return await TaskService.get_task_by_id(
         project_id=project_id,
         task_id=task_id,
         db=db,
+        current_user=current_user,
     )
 
 

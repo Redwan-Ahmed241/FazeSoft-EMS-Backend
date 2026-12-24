@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import Page
 from app.models.notification import Notification
-from app.models.project import Project
 from app.models.task import Task, TaskAssignee, TaskPriority, TaskStatus
 from app.models.team import ProjectTeam, TeamMember
 from app.models.user import User
@@ -186,16 +185,12 @@ class TaskService:
     async def get_all_tasks(
         project_id: UUID,
         db: AsyncSession,
+        current_user: User,
         team_id: Optional[UUID] = None,
         page: Page = Page(),
     ) -> List[TaskOut]:
-        """Fetch all tasks for a project (optionally filtered by team_id) ordered by created_at descending."""
-        project = await db.get(Project, project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project with id={project_id} not found.",
-            )
+        """Tasks of a project the user is connected to (optionally one team's), newest first."""
+        await ProjectService.ensure_project_related(project_id, current_user, db)
 
         stmt = select(Task).where(Task.project_id == project_id)
         if team_id is not None:
@@ -239,14 +234,10 @@ class TaskService:
         project_id: UUID,
         task_id: UUID,
         db: AsyncSession,
+        current_user: User,
     ) -> TaskOut:
-        """Fetch a single task by ID within a project."""
-        project = await db.get(Project, project_id)
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project with id={project_id} not found.",
-            )
+        """Fetch a single task by ID within a project the user is connected to."""
+        await ProjectService.ensure_project_related(project_id, current_user, db)
 
         result = await db.execute(
             select(Task).where(

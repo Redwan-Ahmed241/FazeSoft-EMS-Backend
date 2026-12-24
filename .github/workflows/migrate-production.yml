@@ -1,5 +1,11 @@
-# Runs on every push to main: creates any missing tables, applies Alembic migrations,
-# then seeds roles/permissions. Vercel deploys the code from the same push.
+# Applies Alembic migrations to the production database.
+#
+#   Push to main      -> runs `alembic upgrade 0009`: additive only (new tables and columns,
+#                        the new permissions). The old code keeps working while Vercel deploys.
+#   Run workflow      -> pick the target by hand. After Vercel is serving the new code, run it
+#                        with target `head`: that step drops task.assigned_to, which the old
+#                        code still reads. Tick "seed_roles" only when you want the grants in
+#                        scripts/seed_roles.py applied (it re-adds any grant removed since).
 #
 # One-time setup: GitHub repo -> Settings -> Secrets and variables -> Actions ->
 # New repository secret named DATABASE_URL (the production connection string).
@@ -9,6 +15,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Alembic target: 0009 (additive) or head (also drops task.assigned_to)"
+        required: true
+        default: "0009"
+      seed_roles:
+        description: "Also run scripts.seed_roles"
+        type: boolean
+        default: false
 
 concurrency:
   group: migrate-production   # never two migrations at once
@@ -17,11 +32,12 @@ concurrency:
 jobs:
   migrate:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       # Only needed so the app settings load; migrations never sign tokens.
       SECRET_KEY: migration-job-only-not-the-real-key-0123456789
+      TARGET: ${{ inputs.target || '0009' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -33,14 +49,19 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Check the secret is set
-        run: test -n "$DATABASE_URL" || { echo "DATABASE_URL secret is not set"; exit 1; }
+      - name: Unit tests (no database is touched)
+        env:
+          DATABASE_URL: postgresql+asyncpg://dummy:dummy@localhost:5432/dummy
+        run: python -m unittest discover -s tests -t tests
 
-      - name: Create missing tables (never alters existing ones)
-        run: python -m scripts.migrate
+      - name: Check the secret is set and the target is valid
+        run: |
+          test -n "$DATABASE_URL" || { echo "DATABASE_URL secret is not set"; exit 1; }
+          echo "$TARGET" | grep -Eq '^(head|[0-9]{4})$' || { echo "Invalid target: $TARGET"; exit 1; }
 
-      - name: Apply Alembic migrations
-        run: alembic upgrade head
+      - name: Apply Alembic migrations up to the target
+        run: alembic upgrade "$TARGET"
 
-      - name: Seed roles and permissions (idempotent)
+      - name: Seed roles and permissions
+        if: ${{ inputs.seed_roles }}
         run: python -m scripts.seed_roles

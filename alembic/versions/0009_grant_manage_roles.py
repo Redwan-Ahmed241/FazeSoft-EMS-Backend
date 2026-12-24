@@ -1,8 +1,8 @@
-"""Grant manage_roles to every role that holds manage_role. Step 1 of 2 (step 2 is 0010).
+"""Make sure manage_roles and view_roles exist and the CTO holds them. Additive only.
 
-manage_role (create employee accounts) is being folded into manage_roles. The
-new app code checks manage_roles only, so any role that could create employees
-must hold manage_roles before that code serves traffic. Additive only.
+The new app code checks manage_roles (create employees, change roles) and view_roles.
+Any role that held the old manage_role also gets manage_roles. Without this the CTO
+could not manage roles until someone ran scripts.seed_roles by hand.
 
 Revision ID: 0009
 Revises: 0008
@@ -40,6 +40,28 @@ def upgrade() -> None:
         CROSS JOIN LATERAL (
             SELECT p.id FROM public.permission p WHERE {_NEW} ORDER BY p.created_at LIMIT 1
         ) new_p
+        ON CONFLICT (role_id, perm_id) DO NOTHING
+        """
+    )
+
+
+    op.execute(
+        """
+        INSERT INTO public.permission (id, name, perm_desc, created_at)
+        SELECT gen_random_uuid(), v.n, v.n, now()
+        FROM (VALUES ('manage_roles'), ('view_roles')) AS v(n)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM public.permission p WHERE p.name = v.n OR trim(p.perm_desc) = v.n
+        )
+        """
+    )
+    op.execute(
+        """
+        INSERT INTO public.role_permission (role_id, perm_id)
+        SELECT r.id, p.id
+        FROM public.role r
+        CROSS JOIN public.permission p
+        WHERE lower(r.name) = 'cto' AND p.name IN ('manage_roles', 'view_roles')
         ON CONFLICT (role_id, perm_id) DO NOTHING
         """
     )

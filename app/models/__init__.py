@@ -9,7 +9,6 @@ from app.models.interview import Interview
 from app.models.note import Note
 from app.models.notification import Notification
 from app.models.project import Project, ProjectStatus
-from app.models.project_env import ProjectEnv
 from app.models.role_permission import Role, Permission, RolePermission, UserRole
 from app.models.team import Team, TeamMember, TeamMemberRole, ProjectTeam
 from app.models.task import Task, TaskAssignee, TaskStatus, TaskPriority
@@ -27,7 +26,6 @@ __all__ = [
     "Notification",
     "Project",
     "ProjectStatus",
-    "ProjectEnv",
     "Role",
     "Permission",
     "RolePermission",

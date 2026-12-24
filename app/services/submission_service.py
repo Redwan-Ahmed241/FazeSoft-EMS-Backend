@@ -175,6 +175,20 @@ class SubmissionService:
                 detail=f"Task must be in 'In Review' status to be reviewed (current: '{task.status.value}').",
             )
 
+        submitter = (
+            await db.execute(
+                select(TaskSubmission.submitted_by)
+                .where(TaskSubmission.task_id == task_id)
+                .order_by(TaskSubmission.submitted_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if submitter == current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You cannot review your own submission.",
+            )
+
         if task.assigned_by != current_user.id:
             await ProjectService.ensure_project_related(task.project_id, current_user, db)
 

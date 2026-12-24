@@ -7,7 +7,7 @@ Definitions copied from production. Idempotent: functions use CREATE OR REPLACE,
 triggers are dropped and recreated. Note submitted_at is refreshed on ANY update of a
 submission row, as it is on production today.
 
-Downgrade drops both triggers and both functions.
+Downgrade does nothing: these triggers existed on production before Alembic.
 
 Revision ID: 0013
 Revises: 0012
@@ -69,7 +69,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("DROP TRIGGER IF EXISTS trigger_submission_submitted_at ON public.task_submission")
-    op.execute("DROP TRIGGER IF EXISTS trigger_client_updated_at ON public.client")
-    op.execute("DROP FUNCTION IF EXISTS public.update_submitted_at_column()")
-    op.execute("DROP FUNCTION IF EXISTS public.update_updated_at_column()")
+    # Not reversed: this object existed on production before Alembic, so undoing it would damage that database.
+    pass

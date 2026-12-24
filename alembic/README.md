@@ -3,50 +3,50 @@
 Schema changes live in `alembic/versions/` as numbered revisions. The database
 URL comes from `DATABASE_URL` in app settings and is never stored in `alembic.ini`.
 
-## First time on an existing database
+## A new, empty database
 
-The schema already exists, so mark it as the baseline. Nothing runs:
+Run one command. Revision `0001` creates every table, enum and index that is missing, plus
+the `auth` schema and a minimal `auth.users` on a plain Postgres (Supabase already has it):
 
 ```
-alembic stamp 0001
+alembic upgrade head
+python -m scripts.seed_roles      # roles and permissions, once
 ```
 
-A database created fresh by `scripts/migrate.py` (`create_all`) already matches
-the models. Mark it fully migrated with `alembic stamp head`.
+## An existing database that has never run Alembic (production)
 
-## Deploying this branch: two deploys
+Do not stamp it. Run the revisions: every one is safe to repeat, and `0001` skips each table
+that already exists.
 
-`task.assigned_to` and the `manage_role` permission are retired over two
-deploys, so app instances still running the old code never hit a missing column
-or a missing permission.
+## Deploying: two steps
 
-1. **Deploy 1**, before or alongside the new app code:
-   ```
-   alembic upgrade 0009
-   ```
-   This adds the RBAC columns, `task.team_id`, the `In Review` status,
-   `project_env` and `task_assignee` (backfilled), builds the indexes, adds
-   `permission.name`, and grants `manage_roles` to every role holding
-   `manage_role`. `task.assigned_to` stays, but becomes nullable.
-2. **Deploy 2**, once every running instance is on the new code:
-   ```
-   alembic upgrade head
-   ```
-   This deletes the `manage_role` permission (`0010`), then re-runs the
-   backfill, checks that no assignment is missing, and only then drops
-   `task.assigned_to` (`0011`). If an assignment is missing it stops with an
-   error and drops nothing.
+`task.assigned_to` is retired in two steps, so app instances still running the old code never
+hit a missing column. `.github/workflows/migrate-production.yml` does both:
+
+1. **On every push to `main`:** `alembic upgrade 0009`. Additive only. It adds the RBAC
+   columns, `task.team_id`, the `In Review` status, `task_assignee` (backfilled from
+   `task.assigned_to`), indexes, `permission.name`, and makes sure the CTO holds
+   `manage_roles` and `view_roles`. `task.assigned_to` stays, but becomes optional.
+2. **By hand, once Vercel serves the new code:** Actions -> *Migrate production database* ->
+   *Run workflow* with target `head`. This re-runs the backfill, checks no assignment is
+   missing, drops `task.assigned_to` (`0011`), then applies `0012`-`0015`. If an assignment is
+   missing it stops with an error and drops nothing.
+
+Tick `seed_roles` on that run only when you want the grants in `scripts/seed_roles.py`
+applied. The seed re-adds any grant an admin removed since the last run.
 
 Every revision is idempotent, so a database where the old `scripts/` versions
 already ran is safe to upgrade.
 
 ## Irreversible or lossy steps
 
+- `0001`, `0003`, `0008`, `0012`, `0013`, `0015` downgrades do nothing: those objects existed
+  on production before Alembic, so undoing them would damage it.
 - `0004`: Postgres cannot remove an enum value, so its downgrade does nothing.
-- `0005` downgrade deletes all project env content.
 - `0006` and `0011` downgrades keep only the earliest assignee of a task that has several.
 - `0009` downgrade does nothing (the `manage_roles` grants stay).
-- `0010` downgrade is approximate: it re-grants `manage_role` to every role holding `manage_roles`.
+- `0014` drops `project_env` and its content if it exists (the feature was removed). Its
+  downgrade recreates nothing.
 
 ## If an index build fails (0007)
 

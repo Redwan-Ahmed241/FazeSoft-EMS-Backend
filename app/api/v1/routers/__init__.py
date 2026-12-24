@@ -8,7 +8,6 @@ from app.api.v1.routers.note_router import router as note_router
 from app.api.v1.routers.notification_router import router as notification_router
 from app.api.v1.routers.resume_router import router as resume_router
 from app.api.v1.routers.project_router import router as project_router
-from app.api.v1.routers.project_env_router import router as project_env_router
 from app.api.v1.routers.client_router import router as client_router
 from app.api.v1.routers.team_router import team_router, project_team_router
 from app.api.v1.routers.email_router import router as email_router
@@ -23,7 +22,6 @@ __all__ = [
     "notification_router",
     "resume_router",
     "project_router",
-    "project_env_router",
     "team_router",
     "project_team_router",
 ]

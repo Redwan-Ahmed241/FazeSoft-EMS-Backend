@@ -17,6 +17,7 @@ from app.schemas.team import (
     TeamMemberInput,
     TeamWithMembersOut,
 )
+from app.services.project_service import ProjectService
 from app.services.team_service import TeamService
 
 team_router = APIRouter(prefix="/teams", tags=["Teams"])
@@ -87,4 +88,5 @@ async def list_project_teams(
     current_user: User = Depends(require_internal),
     db: AsyncSession = Depends(get_db),
 ):
+    await ProjectService.ensure_project_related(project_id, current_user, db)
     return await TeamService.get_teams_by_project(project_id, db)

@@ -8,8 +8,8 @@ trigger), so it is harmless on databases that already have these objects.
 Needs the role and user_role tables (created by scripts/migrate.py) and Supabase's
 auth.users.
 
-Downgrade drops the rate_limit and notes tables (notes content is lost) and both
-triggers. It does not recreate anything.
+Downgrade does nothing: these objects existed on production before Alembic, so undoing
+them would damage that database.
 
 Revision ID: 0012
 Revises: 0011
@@ -151,9 +151,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("DROP TRIGGER IF EXISTS on_user_role_changed ON public.user_role")
-    op.execute("DROP FUNCTION IF EXISTS public.sync_user_role_to_app_meta_data()")
-    op.execute("DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users")
-    op.execute("DROP FUNCTION IF EXISTS public.handle_new_user_role()")
-    op.execute("DROP TABLE IF EXISTS public.notes")
-    op.execute("DROP TABLE IF EXISTS public.rate_limit")
+    # Not reversed: this object existed on production before Alembic, so undoing it would damage that database.
+    pass

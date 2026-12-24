@@ -36,7 +36,7 @@ async def create_task_submission(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Create a new task submission and mark the task as Done.
+    Create a new task submission and move the task to In Review.
     Protected: authenticated user assigned to that task only.
     """
     return await SubmissionService.create_submission(
@@ -63,7 +63,7 @@ async def get_task_submissions(
 ):
     """
     Fetch all submissions for a task.
-    Protected: Tier 1 + Tier 2 only (check assign_task permission or admin/hr role).
+    Protected: staff, or a user holding the assign_task permission.
     """
     return await SubmissionService.get_submissions_by_task(
         task_id=task_id,
@@ -84,7 +84,7 @@ async def review_task_submission(
 ):
     """
     Senior review for a submitted task. Requires 'assign_task' permission.
-    Approve marks the task as Done; reject returns it to In Progress.
+    Approve marks the task as Done; reject returns it to In Progress. You cannot review your own submission.
     """
     return await SubmissionService.review_task(
         task_id=task_id,

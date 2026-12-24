@@ -17,7 +17,6 @@
 - [🔔 Notifications](#-notifications)
 - [📝 Notes](#-notes)
 - [📁 Projects](#-projects)
-- [🔒 Project Env](#-project-env)
 - [👥 Teams](#-teams)
 - [📋 Tasks](#-tasks)
 - [📤 Task Submissions](#-task-submissions)
@@ -453,16 +452,11 @@ Body:
 ### DELETE /api/v1/roles/revoke
 **Request**
 ```
-DELETE http://localhost:8000/api/v1/roles/revoke
-Content-Type: application/json
+DELETE http://localhost:8000/api/v1/roles/revoke?user_id=550e8400-e29b-41d4-a716-446655440000&role_id=330e8400-e29b-41d4-a716-446655440001
 Authorization: Bearer <token>
-
-Body:
-{
-  "user_id": "550e8400-e29b-41d4-a716-446655440000",
-  "role_id": "330e8400-e29b-41d4-a716-446655440001"
-}
 ```
+
+`user_id` and `role_id` are query parameters (there is no request body).
 
 **Response (200):**
 ```json
@@ -1200,8 +1194,8 @@ Body:
 | `GET` | `/api/v1/projects/managers` | ✅ | Employees | List eligible project managers (CTO & Head of Operations) |
 | `GET` | `/api/v1/projects/mine` | ✅ | Employees | Projects you manage or are on a team for |
 | `GET` | `/api/v1/projects/{project_id}` | ✅ | Related to the project (CTO, manager, or team member) | Get project details |
-| `PUT` | `/api/v1/projects/{project_id}` | ✅ | `create_project` | Update project details |
-| `DELETE` | `/api/v1/projects/{project_id}` | ✅ | `create_project` | Delete a project |
+| `PUT` | `/api/v1/projects/{project_id}` | ✅ | `project_delete` | Update project details |
+| `DELETE` | `/api/v1/projects/{project_id}` | ✅ | `project_delete` | Delete a project |
 | `POST` | `/api/v1/projects/{project_id}/teams` | ✅ | `create_project` | Assign a team to a project |
 | `GET` | `/api/v1/projects/{project_id}/teams` | ✅ | Employees | List teams assigned to a project |
 
@@ -1353,7 +1347,7 @@ Body:
 **Response (200):** Full `ProjectOut` object with updated details.
 
 **Errors:**
-- `403` — Missing `create_project` permission
+- `403` — Missing `project_delete` permission
 - `404` — Project not found
 
 ---
@@ -1369,7 +1363,7 @@ Authorization: Bearer <token>
 **Response (204):** No Content
 
 **Errors:**
-- `403` — Missing `create_project` permission
+- `403` — Missing `project_delete` permission
 - `404` — Project not found
 
 ---
@@ -1433,64 +1427,6 @@ Authorization: Bearer <token>
 ```
 
 **Errors:**
-- `404` — Project not found
-
----
-
-## 🔒 Project Env
-
-| Method | Endpoint | Auth Required | Role/Permission Required | Description |
-|--------|----------|---------------|--------------------------|-------------|
-| `GET` | `/api/v1/projects/{project_id}/env` | ✅ | Related to the project* | Get the project's env content |
-| `PUT` | `/api/v1/projects/{project_id}/env` | ✅ | Related to the project* | Create or replace the project's env content |
-
-> \* CTO, the project's manager, or a member of a team assigned to the project.
-
----
-
-### GET /api/v1/projects/{project_id}/env
-**Request**
-```
-GET http://localhost:8000/api/v1/projects/{project_id}/env
-Content-Type: application/json
-Authorization: Bearer <token>
-```
-
-**Response (200):**
-```json
-{
-  "project_id": "550e8400-e29b-41d4-a716-446655440010",
-  "content": "API_URL=https://api.example.com\nFEATURE_FLAG=true",
-  "updated_by": "550e8400-e29b-41d4-a716-446655440000",
-  "updated_at": "2026-08-10T12:00:00"
-}
-```
-
-> If nothing has been saved yet, `content` is `""` and `updated_by` is `null`.
-
-**Errors:**
-- `403` — Not related to this project
-- `404` — Project not found
-
----
-
-### PUT /api/v1/projects/{project_id}/env
-**Request**
-```
-PUT http://localhost:8000/api/v1/projects/{project_id}/env
-Content-Type: application/json
-Authorization: Bearer <token>
-
-Body:
-{
-  "content": "API_URL=https://api.example.com\nFEATURE_FLAG=true"
-}
-```
-
-**Response (200):** Updated `ProjectEnvOut` object (same shape as `GET`), with `updated_by` set to you
-
-**Errors:**
-- `403` — Not related to this project
 - `404` — Project not found
 
 ---

@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
@@ -59,7 +60,13 @@ class Permission(Base):
 class RolePermission(Base):
     __tablename__ = "role_permission"
 
-    id = Column(UUID(as_uuid=True), default=uuid.uuid4, unique=True, nullable=False)
+    id = Column(
+        UUID(as_uuid=True),
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),  # plain-SQL inserts (triggers, migrations) need it
+        unique=True,
+        nullable=False,
+    )
     role_id = Column(
         UUID(as_uuid=True), ForeignKey("role.id", ondelete="CASCADE"), primary_key=True
     )
@@ -74,7 +81,13 @@ class RolePermission(Base):
 class UserRole(Base):
     __tablename__ = "user_role"
 
-    id = Column(UUID(as_uuid=True), default=uuid.uuid4, unique=True, nullable=False)
+    id = Column(
+        UUID(as_uuid=True),
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),  # plain-SQL inserts (triggers, migrations) need it
+        unique=True,
+        nullable=False,
+    )
     user_id = Column(
         UUID(as_uuid=True), ForeignKey("auth.users.id", ondelete="CASCADE"), primary_key=True
     )

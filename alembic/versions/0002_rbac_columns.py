@@ -31,6 +31,9 @@ def upgrade() -> None:
         "ADD COLUMN IF NOT EXISTS assigned_by uuid REFERENCES auth.users(id) ON DELETE SET NULL, "
         "ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now()"
     )
+    # A table built from the models already has the column but no default; make sure it has one.
+    op.execute("ALTER TABLE public.role_permission ALTER COLUMN id SET DEFAULT gen_random_uuid()")
+    op.execute("ALTER TABLE public.user_role ALTER COLUMN id SET DEFAULT gen_random_uuid()")
     op.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_user_role_id ON public.user_role (id)")
 
 

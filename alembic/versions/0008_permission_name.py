@@ -50,4 +50,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("ALTER TABLE public.permission DROP COLUMN IF EXISTS name")
+# Not reversed: this object existed on production before Alembic, so undoing it would damage that database.
+    pass

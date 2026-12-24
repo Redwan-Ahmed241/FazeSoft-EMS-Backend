@@ -22,4 +22,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("ALTER TABLE public.task DROP COLUMN IF EXISTS team_id")
+# Not reversed: this object existed on production before Alembic, so undoing it would damage that database.
+    pass

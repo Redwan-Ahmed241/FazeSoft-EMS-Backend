@@ -23,6 +23,7 @@ router = APIRouter(
 )
 
 require_project_creator = require_permission("create_project")
+require_project_delete = require_permission("project_delete")
 
 
 @router.get("/managers", response_model=List[UserOut])
@@ -65,20 +66,20 @@ async def list_projects(
 async def update_project(
     project_id: UUID,
     payload: ProjectUpdate,
-    current_user: User = Depends(require_project_creator),
+    current_user: User = Depends(require_project_delete),
     db: AsyncSession = Depends(get_db),
 ):
-    """Update editable project fields."""
+    """Update editable project fields. Requires the project_delete permission."""
     return await ProjectService.update_project(db, project_id, payload, current_user)
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project(
     project_id: UUID,
-    current_user: User = Depends(require_project_creator),
+    current_user: User = Depends(require_project_delete),
     db: AsyncSession = Depends(get_db),
 ):
-    """Delete a project (also removes its project-team links)."""
+    """Delete a project (also removes its project-team links). Requires the project_delete permission."""
     await ProjectService.delete_project(db, project_id)
     return None
 

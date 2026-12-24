@@ -135,13 +135,14 @@ async def assign_role_to_user(
 
 @router.delete("/roles/revoke", response_model=CountData)
 async def revoke_role_from_user(
-    payload: AssignRoleRequest,
+    user_id: UUID,
+    role_id: UUID,
     current_user: User = Depends(require_permission("manage_roles")),
     db: AsyncSession = Depends(get_db),
 ):
-    """Revoke a role from a user. Protected: requires 'manage_roles' permission."""
-    _ = current_user
-    return await AuthService.revoke_role(payload, db)
+    """Revoke a role from a user, e.g. DELETE /roles/revoke?user_id=...&role_id=.... Protected: requires 'manage_roles' permission."""
+    payload = AssignRoleRequest(user_id=user_id, role_id=role_id)
+    return await AuthService.revoke_role(payload, current_user, db)
 
 
 @router.get("/roles/{role_id}", response_model=RoleWithPermissionsOut)
@@ -167,8 +168,7 @@ async def attach_permission_to_role(
     db: AsyncSession = Depends(get_db),
 ):
     """Attach a permission to a role. Protected: requires 'manage_roles' permission."""
-    _ = current_user
-    return await AuthService.attach_permission(role_id, payload, db)
+    return await AuthService.attach_permission(role_id, payload, current_user, db)
 
 
 @router.delete("/roles/{role_id}/permissions/{permission_id}", response_model=CountData)
@@ -179,8 +179,7 @@ async def detach_permission_from_role(
     db: AsyncSession = Depends(get_db),
 ):
     """Detach a permission from a role. Protected: requires 'manage_roles' permission."""
-    _ = current_user
-    return await AuthService.detach_permission(role_id, permission_id, db)
+    return await AuthService.detach_permission(role_id, permission_id, current_user, db)
 
 
 def _page(body: str) -> HTMLResponse:
