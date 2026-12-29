@@ -197,6 +197,70 @@ def _send_resend_api_sync(api_key: str, from_email: str, from_name: str, to_emai
 
 class EmailService:
     @staticmethod
+    async def _dispatch_email(
+        recipient_email: str,
+        subject: str,
+        plain_text: str,
+        html_content: str,
+        from_name: str = "FazeSoft EMS",
+        log_context: str = "email",
+    ) -> bool:
+        """
+        Shared async email dispatcher: tries Resend API first, falls back to SMTP.
+        Logs errors cleanly without raising so callers can decide error handling.
+        """
+        # 1. Try Resend API if key is present
+        if settings.RESEND_API_KEY:
+            resend_from_email = settings.RESEND_FROM_EMAIL or "onboarding@resend.dev"
+            try:
+                res = await asyncio.to_thread(
+                    _send_resend_api_sync,
+                    settings.RESEND_API_KEY,
+                    resend_from_email,
+                    from_name,
+                    recipient_email,
+                    subject,
+                    html_content,
+                )
+                email_id = res.get("id", "accepted") if isinstance(res, dict) else "accepted"
+                logger.info("%s delivered via Resend (ID: %s)", log_context, email_id)
+                return True
+            except Exception as e:
+                logger.warning(
+                    "Resend API delivery (%s) failed: %s. Attempting SMTP if configured...",
+                    log_context,
+                    e,
+                )
+
+        # 2. Try SMTP if host is present
+        if settings.SMTP_HOST:
+            try:
+                from_email = settings.SMTP_FROM_EMAIL or settings.SMTP_USER or "no-reply@fazesoft.com"
+                await asyncio.to_thread(
+                    _send_smtp_sync,
+                    settings.SMTP_HOST,
+                    settings.SMTP_PORT,
+                    settings.SMTP_USER,
+                    settings.SMTP_PASSWORD,
+                    from_email,
+                    from_name,
+                    recipient_email,
+                    subject,
+                    plain_text,
+                    html_content,
+                    settings.SMTP_TLS,
+                    settings.SMTP_SSL,
+                )
+                logger.info("%s delivered via SMTP", log_context)
+                return True
+            except Exception as e:
+                logger.error("SMTP delivery (%s) failed: %s", log_context, e)
+                return False
+
+        logger.info("No email credentials configured; %s skipped.", log_context)
+        return False
+
+    @staticmethod
     async def send_candidate_email(request: EmailSendRequest) -> EmailSendResponse:
         """
         Send an email to a candidate using configured SMTP or Resend API.
@@ -336,58 +400,146 @@ class EmailService:
             )
 
             subject = f"[FazeSoft EMS] New Task Assigned: {task_title}"
-            from_name = "FazeSoft EMS"
-
-            # 1. Try Resend API if key is present
-            if settings.RESEND_API_KEY:
-                resend_from_email = settings.RESEND_FROM_EMAIL or "onboarding@resend.dev"
-                try:
-                    res = await asyncio.to_thread(
-                        _send_resend_api_sync,
-                        settings.RESEND_API_KEY,
-                        resend_from_email,
-                        from_name,
-                        recipient_email,
-                        subject,
-                        html_content,
-                    )
-                    email_id = res.get("id", "accepted") if isinstance(res, dict) else "accepted"
-                    logger.info("Task assignment email delivered via Resend to %s (Task: '%s', ID: %s)", recipient_email, task_title, email_id)
-                    return True
-                except Exception as e:
-                    logger.warning("Resend API delivery to %s failed: %s. Attempting SMTP if configured...", recipient_email, e)
-
-            # 2. Try SMTP if host is present
-            if settings.SMTP_HOST:
-                try:
-                    from_email = settings.SMTP_FROM_EMAIL or settings.SMTP_USER or "no-reply@fazesoft.com"
-                    await asyncio.to_thread(
-                        _send_smtp_sync,
-                        settings.SMTP_HOST,
-                        settings.SMTP_PORT,
-                        settings.SMTP_USER,
-                        settings.SMTP_PASSWORD,
-                        from_email,
-                        from_name,
-                        recipient_email,
-                        subject,
-                        plain_text,
-                        html_content,
-                        settings.SMTP_TLS,
-                        settings.SMTP_SSL,
-                    )
-                    logger.info("Task assignment email delivered via SMTP to %s (Task: '%s')", recipient_email, task_title)
-                    return True
-                except Exception as e:
-                    logger.error("SMTP delivery to %s failed: %s", recipient_email, e)
-                    return False
-
-            if not settings.RESEND_API_KEY and not settings.SMTP_HOST:
-                logger.info("No email credentials configured; task notification to %s skipped.", recipient_email)
-            return False
+            return await EmailService._dispatch_email(
+                recipient_email=recipient_email,
+                subject=subject,
+                plain_text=plain_text,
+                html_content=html_content,
+                from_name="FazeSoft EMS",
+                log_context=f"Task assignment email (Task: '{task_title}')",
+            )
 
         except Exception as err:
             logger.error("Unexpected error in send_task_assignment_email to %s: %s", recipient_email, err, exc_info=True)
+            return False
+
+    @staticmethod
+    async def send_password_reset_otp_email(
+        recipient_email: str,
+        recipient_name: str,
+        otp: str,
+        expiry_minutes: int = 10,
+    ) -> bool:
+        """Send a 6-digit password reset verification OTP email."""
+        try:
+            subject = "[FazeSoft EMS] Password Reset Verification Code"
+            heading = "Reset Your Password"
+            intro_text = (
+                "We received a request to reset the password for your FazeSoft EMS account. "
+                "Use the 6-digit verification code below to continue:"
+            )
+            security_note = (
+                "If you did not request a password reset, you can safely ignore this email. "
+                "Your password will remain unchanged."
+            )
+            html_content = _build_otp_html_email(
+                recipient_email=recipient_email,
+                recipient_name=recipient_name,
+                otp=otp,
+                expiry_minutes=expiry_minutes,
+                badge_text="Password Reset",
+                heading=heading,
+                intro_text=intro_text,
+                security_note=security_note,
+            )
+            plain_text = (
+                f"Hello {recipient_name or 'Team Member'},\n\n"
+                f"{intro_text}\n\n"
+                f"Verification Code: {otp}\n"
+                f"This code expires in {expiry_minutes} minutes.\n\n"
+                f"{security_note}\n\n"
+                f"— FazeSoft EMS Security"
+            )
+            return await EmailService._dispatch_email(
+                recipient_email=recipient_email,
+                subject=subject,
+                plain_text=plain_text,
+                html_content=html_content,
+                from_name="FazeSoft EMS",
+                log_context="Password reset OTP email",
+            )
+        except Exception as err:
+            logger.error("Unexpected error in send_password_reset_otp_email: %s", err, exc_info=True)
+            return False
+
+    @staticmethod
+    async def send_account_deletion_otp_email(
+        recipient_email: str,
+        recipient_name: str,
+        otp: str,
+        expiry_minutes: int = 10,
+    ) -> bool:
+        """Send a 6-digit OTP email to confirm account deletion for passwordless/OAuth users."""
+        try:
+            subject = "[FazeSoft EMS] Account Deletion Verification Code"
+            heading = "Confirm Account Deletion"
+            intro_text = (
+                "We received a request to deactivate and delete your FazeSoft EMS account. "
+                "Enter the 6-digit verification code below to confirm this action:"
+            )
+            security_note = (
+                "If you did not request account deletion, please ignore this email and secure your account immediately."
+            )
+            html_content = _build_otp_html_email(
+                recipient_email=recipient_email,
+                recipient_name=recipient_name,
+                otp=otp,
+                expiry_minutes=expiry_minutes,
+                badge_text="Account Security",
+                heading=heading,
+                intro_text=intro_text,
+                security_note=security_note,
+            )
+            plain_text = (
+                f"Hello {recipient_name or 'Team Member'},\n\n"
+                f"{intro_text}\n\n"
+                f"Verification Code: {otp}\n"
+                f"This code expires in {expiry_minutes} minutes.\n\n"
+                f"{security_note}\n\n"
+                f"— FazeSoft EMS Security"
+            )
+            return await EmailService._dispatch_email(
+                recipient_email=recipient_email,
+                subject=subject,
+                plain_text=plain_text,
+                html_content=html_content,
+                from_name="FazeSoft EMS",
+                log_context="Account deletion OTP email",
+            )
+        except Exception as err:
+            logger.error("Unexpected error in send_account_deletion_otp_email: %s", err, exc_info=True)
+            return False
+
+    @staticmethod
+    async def send_account_deleted_email(
+        recipient_email: str,
+        recipient_name: str,
+    ) -> bool:
+        """Send a final confirmation email after a user's account has been soft-deleted."""
+        try:
+            subject = "[FazeSoft EMS] Your Account Has Been Deleted"
+            safe_name = recipient_name or "Team Member"
+            html_content = _build_account_deleted_html_email(
+                recipient_email=recipient_email,
+                recipient_name=safe_name,
+            )
+            plain_text = (
+                f"Hello {safe_name},\n\n"
+                f"This email confirms that your FazeSoft EMS account ({recipient_email}) has been deleted and deactivated.\n"
+                f"You will no longer be able to sign in with this account.\n\n"
+                f"If you did not authorize this action or need help restoring access, please contact your administrator or HR team immediately.\n\n"
+                f"— FazeSoft EMS Security"
+            )
+            return await EmailService._dispatch_email(
+                recipient_email=recipient_email,
+                subject=subject,
+                plain_text=plain_text,
+                html_content=html_content,
+                from_name="FazeSoft EMS",
+                log_context="Account deleted confirmation email",
+            )
+        except Exception as err:
+            logger.error("Unexpected error in send_account_deleted_email: %s", err, exc_info=True)
             return False
 
 
@@ -546,6 +698,206 @@ def _build_task_assignment_html_email(
                                 </p>
                                 <p style="margin: 0; font-size: 11px; color: #cbd5e1; line-height: 1.4;">
                                     You received this message because a task was assigned to your account ({html.escape(recipient_email)}).
+                                </p>
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
+    </body>
+    </html>
+    """.strip()
+
+
+def _build_otp_html_email(
+    recipient_email: str,
+    recipient_name: str,
+    otp: str,
+    expiry_minutes: int,
+    badge_text: str,
+    heading: str,
+    intro_text: str,
+    security_note: str,
+) -> str:
+    """Build a branded HTML email template displaying a 6-digit verification OTP."""
+    safe_recipient = html.escape(recipient_name or "Team Member")
+    safe_email = html.escape(recipient_email)
+    safe_otp = html.escape(otp)
+    safe_badge = html.escape(badge_text)
+    safe_heading = html.escape(heading)
+    safe_intro = html.escape(intro_text)
+    safe_note = html.escape(security_note)
+
+    return f"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>{safe_heading}</title>
+    </head>
+    <body style="margin: 0; padding: 0; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
+        <table width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color: #f1f5f9; padding: 36px 16px;">
+            <tr>
+                <td align="center">
+                    <table width="100%" border="0" cellspacing="0" cellpadding="0" style="max-width: 600px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.06), 0 8px 10px -6px rgba(0, 0, 0, 0.02); border: 1px solid #e2e8f0;">
+                        <!-- Header -->
+                        <tr>
+                            <td style="padding: 26px 36px; background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); border-bottom: 3px solid #3b82f6;">
+                                <table width="100%" border="0" cellspacing="0" cellpadding="0">
+                                    <tr>
+                                        <td>
+                                            <h1 style="margin: 0; color: #ffffff; font-size: 20px; font-weight: 800; letter-spacing: -0.5px;">
+                                                FAZESOFT <span style="color: #60a5fa; font-weight: 400;">EMS</span>
+                                            </h1>
+                                            <p style="margin: 4px 0 0 0; color: #94a3b8; font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px; font-weight: 600;">Account Security</p>
+                                        </td>
+                                        <td align="right">
+                                            <span style="display: inline-block; background-color: rgba(59, 130, 246, 0.15); border: 1px solid rgba(96, 165, 250, 0.3); color: #93c5fd; font-size: 11px; font-weight: 700; padding: 5px 12px; border-radius: 20px; text-transform: uppercase; letter-spacing: 0.5px;">
+                                                {safe_badge}
+                                            </span>
+                                        </td>
+                                    </tr>
+                                </table>
+                            </td>
+                        </tr>
+
+                        <!-- Body -->
+                        <tr>
+                            <td style="padding: 36px 36px 28px 36px;">
+                                <h2 style="margin: 0 0 12px 0; color: #0f172a; font-size: 20px; font-weight: 700;">
+                                    {safe_heading}
+                                </h2>
+                                <p style="margin: 0 0 8px 0; color: #334155; font-size: 14px; line-height: 1.6;">
+                                    Hello <strong>{safe_recipient}</strong>,
+                                </p>
+                                <p style="margin: 0 0 24px 0; color: #475569; font-size: 14px; line-height: 1.6;">
+                                    {safe_intro}
+                                </p>
+
+                                <!-- OTP Card -->
+                                <div style="margin: 24px 0; padding: 24px; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; text-align: center;">
+                                    <span style="display: block; color: #64748b; font-size: 11px; text-transform: uppercase; font-weight: 700; letter-spacing: 1px; margin-bottom: 10px;">
+                                        Verification Code
+                                    </span>
+                                    <div style="font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 36px; font-weight: 800; letter-spacing: 10px; color: #0f172a; padding: 6px 0;">
+                                        {safe_otp}
+                                    </div>
+                                    <p style="margin: 10px 0 0 0; color: #64748b; font-size: 12px;">
+                                        Expires in <strong style="color: #b91c1c;">{expiry_minutes} minutes</strong> &middot; Do not share this code with anyone
+                                    </p>
+                                </div>
+
+                                <div style="margin-top: 24px; padding: 14px 16px; background-color: #fffbeb; border: 1px solid #fde68a; border-radius: 10px;">
+                                    <p style="margin: 0; color: #92400e; font-size: 13px; line-height: 1.5;">
+                                        {safe_note}
+                                    </p>
+                                </div>
+                            </td>
+                        </tr>
+
+                        <!-- Footer -->
+                        <tr>
+                            <td style="padding: 22px 36px; background-color: #f8fafc; border-top: 1px solid #e2e8f0; text-align: center;">
+                                <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 600; color: #64748b;">
+                                    FazeSoft Enterprise Management System
+                                </p>
+                                <p style="margin: 0 0 10px 0; font-size: 11px; color: #94a3b8;">
+                                    Automated security notification &middot; Please do not reply directly to this email
+                                </p>
+                                <p style="margin: 0; font-size: 11px; color: #cbd5e1; line-height: 1.4;">
+                                    This email was sent to {safe_email}.
+                                </p>
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
+    </body>
+    </html>
+    """.strip()
+
+
+def _build_account_deleted_html_email(
+    recipient_email: str,
+    recipient_name: str,
+) -> str:
+    """Build a branded HTML email template confirming account deletion/deactivation."""
+    safe_recipient = html.escape(recipient_name or "Team Member")
+    safe_email = html.escape(recipient_email)
+
+    return f"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Your Account Has Been Deleted</title>
+    </head>
+    <body style="margin: 0; padding: 0; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
+        <table width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color: #f1f5f9; padding: 36px 16px;">
+            <tr>
+                <td align="center">
+                    <table width="100%" border="0" cellspacing="0" cellpadding="0" style="max-width: 600px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.06), 0 8px 10px -6px rgba(0, 0, 0, 0.02); border: 1px solid #e2e8f0;">
+                        <!-- Header -->
+                        <tr>
+                            <td style="padding: 26px 36px; background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); border-bottom: 3px solid #ef4444;">
+                                <table width="100%" border="0" cellspacing="0" cellpadding="0">
+                                    <tr>
+                                        <td>
+                                            <h1 style="margin: 0; color: #ffffff; font-size: 20px; font-weight: 800; letter-spacing: -0.5px;">
+                                                FAZESOFT <span style="color: #60a5fa; font-weight: 400;">EMS</span>
+                                            </h1>
+                                            <p style="margin: 4px 0 0 0; color: #94a3b8; font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px; font-weight: 600;">Account Security</p>
+                                        </td>
+                                        <td align="right">
+                                            <span style="display: inline-block; background-color: rgba(239, 68, 68, 0.15); border: 1px solid rgba(248, 113, 113, 0.35); color: #fca5a5; font-size: 11px; font-weight: 700; padding: 5px 12px; border-radius: 20px; text-transform: uppercase; letter-spacing: 0.5px;">
+                                                Account Deleted
+                                            </span>
+                                        </td>
+                                    </tr>
+                                </table>
+                            </td>
+                        </tr>
+
+                        <!-- Body -->
+                        <tr>
+                            <td style="padding: 36px 36px 28px 36px;">
+                                <h2 style="margin: 0 0 12px 0; color: #0f172a; font-size: 20px; font-weight: 700;">
+                                    Account Deletion Confirmed
+                                </h2>
+                                <p style="margin: 0 0 16px 0; color: #334155; font-size: 14px; line-height: 1.6;">
+                                    Hello <strong>{safe_recipient}</strong>,
+                                </p>
+                                <p style="margin: 0 0 20px 0; color: #475569; font-size: 14px; line-height: 1.6;">
+                                    This email confirms that your FazeSoft EMS account (<strong>{safe_email}</strong>) has been deactivated and deleted as requested.
+                                </p>
+                                <div style="margin: 20px 0; padding: 16px 18px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;">
+                                    <p style="margin: 0; color: #334155; font-size: 13px; line-height: 1.6;">
+                                        You will no longer be able to sign in with this account, and active tokens are no longer valid. Historical project and team records remain preserved for organizational integrity.
+                                    </p>
+                                </div>
+                                <div style="margin-top: 20px; padding: 14px 16px; background-color: #fef2f2; border: 1px solid #fecaca; border-radius: 10px;">
+                                    <p style="margin: 0; color: #991b1b; font-size: 13px; line-height: 1.5;">
+                                        If you did not authorize this deletion, please contact your administrator or HR team immediately.
+                                    </p>
+                                </div>
+                            </td>
+                        </tr>
+
+                        <!-- Footer -->
+                        <tr>
+                            <td style="padding: 22px 36px; background-color: #f8fafc; border-top: 1px solid #e2e8f0; text-align: center;">
+                                <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 600; color: #64748b;">
+                                    FazeSoft Enterprise Management System
+                                </p>
+                                <p style="margin: 0 0 10px 0; font-size: 11px; color: #94a3b8;">
+                                    Automated security notification &middot; Please do not reply directly to this email
+                                </p>
+                                <p style="margin: 0; font-size: 11px; color: #cbd5e1; line-height: 1.4;">
+                                    This email was sent to {safe_email}.
                                 </p>
                             </td>
                         </tr>

@@ -8,6 +8,7 @@ from app.models.client import Client
 from app.models.interview import Interview
 from app.models.note import Note
 from app.models.notification import Notification
+from app.models.password_reset_otp import PasswordResetOTP
 from app.models.project import Project, ProjectStatus
 from app.models.role_permission import Role, Permission, RolePermission, UserRole
 from app.models.team import Team, TeamMember, TeamMemberRole, ProjectTeam
@@ -23,6 +24,7 @@ __all__ = [
     "Interview",
     "Note",
     "Notification",
+    "PasswordResetOTP",
     "Project",
     "ProjectStatus",
     "Role",

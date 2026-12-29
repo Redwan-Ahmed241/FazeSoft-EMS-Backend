@@ -27,3 +27,11 @@ build/
 postman/
 scripts/generate_postman.py
 scripts/run_api_tests.py
+
+# Local test databases & env
+local_test.db
+local_test.db-*
+*.sqlite
+*.sqlite3
+.env.test
+.env.local.test

@@ -1,8 +1,9 @@
 """
 app/core/rate_limit.py — fixed-window counter in Postgres.
 
-In the database rather than memory: serverless instances do not share memory.
-Needs the rate_limit table (scripts/create_rate_limit_table.py).
+Kept in the database, not in memory, because serverless instances do not share memory.
+Needs the rate_limit table (scripts/create_rate_limit_table.py or
+scripts/create_password_reset_otps_table.py).
 """
 from fastapi import HTTPException, Request, status
 from sqlalchemy import text
@@ -12,9 +13,9 @@ _HIT = text("""
     INSERT INTO public.rate_limit AS r (key, window_start, hits)
     VALUES (:key, now(), 1)
     ON CONFLICT (key) DO UPDATE SET
-        hits = CASE WHEN r.window_start < now() - make_interval(secs => :window)
+        hits = CASE WHEN r.window_start < now() - make_interval(secs => CAST(:window AS double precision))
                     THEN 1 ELSE r.hits + 1 END,
-        window_start = CASE WHEN r.window_start < now() - make_interval(secs => :window)
+        window_start = CASE WHEN r.window_start < now() - make_interval(secs => CAST(:window AS double precision))
                             THEN now() ELSE r.window_start END
     RETURNING hits
 """)
@@ -30,7 +31,7 @@ def client_ip(request: Request) -> str:
 
 async def hit(db: AsyncSession, key: str, limit: int, window: int) -> None:
     """Count one attempt; raise 429 once `limit` is passed inside `window` seconds."""
-    hits = (await db.execute(_HIT, {"key": key, "window": window})).scalar_one()
+    hits = (await db.execute(_HIT, {"key": key, "window": float(window)})).scalar_one()
     await db.commit()
     if hits > limit:
         raise HTTPException(

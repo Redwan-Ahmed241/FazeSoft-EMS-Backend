@@ -150,3 +150,17 @@ Frontend at: **http://localhost:5173**
 | DELETE | `/api/candidates/{id}` | Delete candidate |
 
 Interactive docs: **http://localhost:8000/docs**
+
+---
+
+## Before deploying password reset and account deletion
+
+Run once against the production database, **before** the new backend goes live
+(without it, login and the reset endpoints return 500):
+
+```
+python -m scripts.create_password_reset_otps_table
+```
+
+It creates `password_reset_otps` and `rate_limit`, and turns on row level security for both
+so the public Supabase key cannot read or write them. Safe to run again.
