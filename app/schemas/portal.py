@@ -26,6 +26,8 @@ class JobCreate(BaseModel):
 
 
 class JobUpdate(BaseModel):
+    # The values this edit started from; see services/concurrency.py.
+    expected: Optional[dict] = None
     title: Optional[str] = Field(default=None, min_length=1, max_length=255)
     department: Optional[str] = None
     location: Optional[str] = None

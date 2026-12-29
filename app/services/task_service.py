@@ -7,6 +7,7 @@ from fastapi import BackgroundTasks, HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.concurrency import ensure_unchanged
 from app.models.notification import Notification
 from app.models.project import Project
 from app.models.task import Task, TaskPriority, TaskStatus
@@ -221,12 +222,13 @@ class TaskService:
             )
 
         # 2. Verify task exists in that project
-        result = await db.execute(
-            select(Task).where(
-                Task.task_id == task_id,
-                Task.project_id == project_id,
-            )
+        query = select(Task).where(
+            Task.task_id == task_id,
+            Task.project_id == project_id,
         )
+        if data.expected:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        result = await db.execute(query)
         task = result.scalar_one_or_none()
         if not task:
             raise HTTPException(
@@ -236,6 +238,7 @@ class TaskService:
 
         # 3. Filter explicitly sent fields
         update_data = data.model_dump(exclude_unset=True)
+        expected = update_data.pop("expected", None)
 
         # Ensure project_id and assigned_by are never updatable
         update_data.pop("project_id", None)
@@ -243,6 +246,7 @@ class TaskService:
         update_data.pop("task_id", None)
         update_data.pop("created_at", None)
         update_data.pop("updated_at", None)
+        ensure_unchanged(task, update_data, expected)
 
         # 4. If assigned_to is being updated, verify new user is still a member of the project team
         old_assigned_to = task.assigned_to

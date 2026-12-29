@@ -8,6 +8,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.concurrency import ensure_unchanged
 from app.models.project import Project, ProjectStatus
 from app.models.user import User
 from app.schemas.project import ProjectCreate, ProjectUpdate
@@ -73,9 +74,10 @@ class ProjectService:
         current_user: Optional[User] = None,
     ) -> Project:
         _ = current_user
-        result = await db.execute(
-            select(Project).where(Project.project_id == project_id)
-        )
+        query = select(Project).where(Project.project_id == project_id)
+        if payload.expected:
+            query = query.with_for_update()
+        result = await db.execute(query)
         project = result.scalar_one_or_none()
         if not project:
             raise HTTPException(
@@ -85,6 +87,7 @@ class ProjectService:
 
         # exclude_none: every editable column is NOT NULL
         updates = payload.model_dump(exclude_unset=True, exclude_none=True)
+        ensure_unchanged(project, updates, updates.pop("expected", None))
         code = updates.get("project_code")
         if code and code != project.project_code:
             clash = await db.execute(

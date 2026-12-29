@@ -18,6 +18,8 @@ class ProjectCreate(BaseModel):
 
 
 class ProjectUpdate(BaseModel):
+    # The values this edit started from; see services/concurrency.py.
+    expected: Optional[dict] = None
     project_name: Optional[str] = None
     project_code: Optional[str] = None
     description: Optional[str] = None
