@@ -6,6 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from app.services.concurrency import ensure_unchanged
 from app.core.auth import is_staff
 from app.models.candidate import Candidate, CandidateStatus
 from app.models.user import User
@@ -125,7 +126,10 @@ class CandidateService:
                 detail="Access denied. Only HR users can update pipeline statuses.",
             )
 
-        result = await db.execute(select(Candidate).where(Candidate.id == candidate_id))
+        query = select(Candidate).where(Candidate.id == candidate_id)
+        if payload.expected:
+            query = query.with_for_update()
+        result = await db.execute(query)
         candidate = result.scalar_one_or_none()
 
         if not candidate:
@@ -133,6 +137,8 @@ class CandidateService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Candidate with id={candidate_id} not found.",
             )
+
+        ensure_unchanged(candidate, {"status": payload.status}, payload.expected)
 
         try:
             candidate.status = CandidateStatus(payload.status)

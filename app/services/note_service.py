@@ -5,6 +5,7 @@ Ownership is enforced inside every query: a note belonging to another user is
 indistinguishable from a missing one (404), so note ids cannot be probed.
 The owner is always taken from the authenticated user, never from the payload.
 """
+import hashlib
 from typing import List
 from uuid import UUID as UUIDType
 
@@ -21,14 +22,15 @@ from app.schemas.note import NoteCreate, NoteUpdate
 class NoteService:
     @staticmethod
     async def _get_owned_note(
-        db: AsyncSession, note_id: UUIDType, current_user: User
+        db: AsyncSession, note_id: UUIDType, current_user: User, lock: bool = False
     ) -> Note:
-        result = await db.execute(
-            select(Note).where(
-                Note.note_id == note_id,
-                Note.user_id == current_user.id,
-            )
+        query = select(Note).where(
+            Note.note_id == note_id,
+            Note.user_id == current_user.id,
         )
+        if lock:
+            query = query.with_for_update()
+        result = await db.execute(query)
         note = result.scalar_one_or_none()
 
         if not note:
@@ -127,7 +129,21 @@ class NoteService:
     async def update_note(
         db: AsyncSession, note_id: UUIDType, payload: NoteUpdate, current_user: User
     ) -> Note:
-        note = await NoteService._get_owned_note(db, note_id, current_user)
+        # Locked so two saves cannot both pass the comparison below.
+        note = await NoteService._get_owned_note(
+            db, note_id, current_user, lock=payload.base_hash is not None
+        )
+
+        if (
+            payload.content is not None
+            and payload.base_hash is not None
+            and payload.content != note.content
+            and hashlib.sha256(note.content.encode("utf-8")).hexdigest() != payload.base_hash
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This note changed on another device.",
+            )
 
         if payload.title is not None:
             note.title = payload.title.strip()

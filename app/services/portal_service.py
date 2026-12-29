@@ -9,13 +9,14 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.concurrency import ensure_unchanged
 from app.models.portal import Job, JobApplication, PortalCandidate
 from app.models.user import User
 from app.schemas.portal import ApplicationCreate, ApplicationOut, JobCreate, JobUpdate
 
 
-async def _get_or_404(db: AsyncSession, model, key, name: str):
-    row = await db.get(model, key)
+async def _get_or_404(db: AsyncSession, model, key, name: str, lock: bool = False):
+    row = await db.get(model, key, with_for_update=True if lock else None)
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"{name} not found.")
     return row
@@ -39,8 +40,11 @@ class PortalService:
 
     @staticmethod
     async def update_job(db: AsyncSession, job_id: int, payload: JobUpdate) -> Job:
-        job = await _get_or_404(db, Job, job_id, "Job")
-        for field, value in payload.model_dump(exclude_unset=True, exclude_none=True).items():
+        updates = payload.model_dump(exclude_unset=True, exclude_none=True)
+        expected = updates.pop("expected", None)
+        job = await _get_or_404(db, Job, job_id, "Job", lock=bool(expected))
+        ensure_unchanged(job, updates, expected)
+        for field, value in updates.items():
             setattr(job, field, value)
         await db.commit()
         await db.refresh(job)

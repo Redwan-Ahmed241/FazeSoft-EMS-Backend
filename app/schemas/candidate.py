@@ -37,6 +37,8 @@ class CandidateUpdate(BaseModel):
 
 
 class CandidateStatusUpdate(BaseModel):
+    # The values this edit started from; see services/concurrency.py.
+    expected: Optional[dict] = None
     status: str = Field(description="One of: Applied, Screened, Interview, Offer, Hired, Approved, Rejected")
 
 

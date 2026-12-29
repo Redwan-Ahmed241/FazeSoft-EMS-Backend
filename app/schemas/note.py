@@ -23,6 +23,9 @@ class NoteUpdate(BaseModel):
     title: Optional[str] = Field(default=None, min_length=1, max_length=255)
     content: Optional[str] = Field(default=None, max_length=MAX_CONTENT_LENGTH)
     order_index: Optional[int] = None
+    # SHA-256 of the text the client's edit started from. If the stored text has
+    # moved on since, the save is refused instead of overwriting it.
+    base_hash: Optional[str] = Field(default=None, max_length=64)
 
 
 class SubsectionOut(BaseModel):

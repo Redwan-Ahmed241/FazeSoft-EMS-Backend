@@ -184,7 +184,7 @@ async def update_task(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied. You do not have permission to update this task.",
             )
-        if payload.model_fields_set - {"status"}:
+        if payload.model_fields_set - {"status", "expected"}:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied. You can only change the status of your task.",
